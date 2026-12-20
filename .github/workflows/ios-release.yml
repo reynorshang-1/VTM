@@ -96,6 +96,37 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
+      - name: Download the published artifact into a clean directory
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: VTM-unsigned-${{ github.run_number }}
+          path: ${{ runner.temp }}/download
+
+      - name: Verify the downloaded IPA
+        run: |
+          cd "$RUNNER_TEMP/download"
+          cmp ../VTM-unsigned.ipa.sha256 VTM-unsigned.ipa.sha256
+          shasum -a 256 -c VTM-unsigned.ipa.sha256
+          ditto -x -k VTM-unsigned.ipa .
+          app=Payload/VTM.app
+          test -x "$app/VTM"
+          test ! -e "$app/embedded.mobileprovision"
+          test ! -e "$app/_CodeSignature"
+          test -d "$app/MLKitTranslate_resource.bundle"
+          test "$(plutil -extract DTPlatformName raw "$app/Info.plist")" = iphoneos
+          xcrun lipo "$app/VTM" -verify_arch arm64
+          xcrun otool -l "$app/VTM" > load-commands.txt
+          if grep -F LC_CODE_SIGNATURE load-commands.txt; then
+            echo "::error::The archived executable contains a signature"
+            exit 1
+          fi
+          xcrun otool -L "$app/VTM" | grep -F '@rpath/whisper.framework/whisper'
+          xcrun lipo "$app/Frameworks/whisper.framework/whisper" -verify_arch arm64
+          xcode=$(xcodebuild -version | head -1)
+          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+          bytes=$(stat -f %z VTM-unsigned.ipa)
+          echo "::notice title=Verified unsigned IPA::$xcode, iOS SDK $sdk, arm64, $bytes bytes, SHA-256 $(cut -d' ' -f1 VTM-unsigned.ipa.sha256)"
+
       - name: Keep compiler output for diagnosis
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

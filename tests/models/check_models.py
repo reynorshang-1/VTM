@@ -2,7 +2,21 @@
 import hashlib
 import json
 import urllib.request
-from pathlib import PurePosixPath
+import os
+import subprocess
+from pathlib import Path, PurePosixPath
+
+from tokenizers import Tokenizer
+
+
+def fetch(repo, revision, path):
+    local = Path(os.environ["RUNNER_TEMP"]) / repo / path
+    if not local.exists():
+        local.parent.mkdir(exist_ok=True, parents=True)
+        subprocess.run(["curl", "-fsSL", "--retry", "3", "--max-time", "240",
+                        f"https://huggingface.co/{repo}/resolve/{revision}/{path}",
+                        "-o", str(local)], check=True)
+    return local
 
 BUZZ = "UIDUser-NSB/BuzzASR-Sorani-CoreML"
 NLLB = "Xenova/nllb-200-distilled-600M"
@@ -23,6 +37,7 @@ def metadata(repo):
     revision = BUZZ_REV if repo == BUZZ else NLLB_REV
     data = load(f"api/models/{repo}/revision/{revision}?blobs=true")
     assert data["sha"] == revision
+    results = []
     for entry in data["siblings"]:
         path = entry["rfilename"]
         if repo == BUZZ and not path.startswith(BUZZ_DIR):
@@ -31,11 +46,21 @@ def metadata(repo):
                 "onnx/encoder_model_quantized.onnx", "onnx/decoder_model_merged_quantized.onnx"):
             continue
         digest = entry.get("lfs", {}).get("sha256")
-        if not digest:
-            assert entry["size"] < 30_000_000
-            with urllib.request.urlopen(f"https://huggingface.co/{repo}/resolve/{revision}/{path}", timeout=60) as f:
-                digest = hashlib.sha256(f.read()).hexdigest()
-        print(f"::notice::File {path} {entry['size']} {digest}")
+        if repo == BUZZ or path == "tokenizer.json":
+            try:
+                local = fetch(repo, revision, path)
+                assert local.stat().st_size == entry["size"]
+                with local.open("rb") as fp:
+                    actual = hashlib.file_digest(fp, "sha256").hexdigest()
+                if digest:
+                    assert digest == actual
+                digest = actual
+            except Exception as e:
+                print(f"::error::Invalid {path} {entry['size']} bytes: {type(e).__name__}")
+                raise
+        assert digest
+        results.append(f"{path.removeprefix(BUZZ_DIR)} {entry['size']} {digest}")
+    print("::notice::Files " + ";".join(results))
     paths = {s["rfilename"]: s["size"] for s in data["siblings"]}
     print(f"::notice::{repo} {data['sha']} {len(paths)} files")
     return data["sha"], paths
@@ -43,14 +68,14 @@ def metadata(repo):
 
 def check_buzz():
     _, files = metadata(BUZZ)
-    config = load(f"{BUZZ}/resolve/{BUZZ_REV}/{BUZZ_DIR}config.json")
-    generation = load(f"{BUZZ}/resolve/{BUZZ_REV}/{BUZZ_DIR}generation_config.json")
+    config = json.loads(fetch(BUZZ, BUZZ_REV, BUZZ_DIR+"config.json").read_bytes())
+    generation = json.loads(fetch(BUZZ, BUZZ_REV, BUZZ_DIR+"generation_config.json").read_bytes())
     print(f"::notice::BuzzASR vocab {config.get('vocab_size')} mels {config.get('num_mel_bins')} fa {generation.get('lang_to_id', {}).get('<|fa|>')}")
     roots = sorted({PurePosixPath(f).parts[0] for f in files})
     print(f"::notice::BuzzASR top-level {roots}, {sum(files.values())} bytes")
     for name in ["MelSpectrogram", "AudioEncoder", "TextDecoder"]:
         paths = [p for p in files if name in p and (".mlmodelc/" in p or ".mlpackage/" in p)]
-        print(f"::notice::{name} {len(paths)} files, {paths[:2]}")
+        print(f"{name} {len(paths)} files")
         assert paths, f"Missing Core ML component: {name}"
     print(f"::notice::Tokenizer resources: {[p for p in files if p.endswith('.json') and '.ml' not in p]}")
 
@@ -60,7 +85,11 @@ def check_nllb():
     for name in ("tokenizer.json", "sentencepiece.bpe.model", "onnx/encoder_model_quantized.onnx",
                  "onnx/decoder_model_merged_quantized.onnx"):
         assert files[name] > 1024, name
-    tokenizer = load(f"{NLLB}/resolve/{revision}/tokenizer.json")
+    path = fetch(NLLB, revision, "tokenizer.json")
+    tokenizer = json.loads(path.read_bytes())
+    ref = Tokenizer.from_file(str(path))
+    for sample in ["你好世界", "سڵاو جیهان", "مرحبا بالعالم"]:
+        print(f"::notice::{sample} {ref.encode(sample, add_special_tokens=False).ids}")
     model = tokenizer["model"]
     tokens = {t["content"]: t["id"] for t in tokenizer["added_tokens"]}
     if isinstance(model["vocab"], dict):

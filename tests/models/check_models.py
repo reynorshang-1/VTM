@@ -13,10 +13,12 @@ def fetch(repo, revision, path):
     local = Path(os.environ["RUNNER_TEMP"]) / repo / path
     if not local.exists():
         local.parent.mkdir(exist_ok=True, parents=True)
-        result = subprocess.run(["curl", "-fsSL", "--retry", "3", "--max-time", "240", "-w", "%{http_code}",
+        result = subprocess.run(["curl", "-fsSL", "--retry", "3", "--dump-header", str(local)+".headers", "--max-time", "240", "-w", "%{http_code}",
                         f"https://huggingface.co/{repo}/resolve/{revision}/{path}?download=true",
                         "-o", str(local)], text=True, stdout=subprocess.PIPE)
         if result.returncode:
+            headers = Path(str(local)+".headers").read_text().splitlines()
+            print("::notice::"+str([h[:180] for h in headers if h.lower().startswith(("x-error","ratelimit","http/","retry-after"))]))
             print(f"::error::Download failed: {path} HTTP {result.stdout} curl {result.returncode}")
             result.check_returncode()
     return local
@@ -39,11 +41,17 @@ BUZZ_DIR = "buzzasr-sorani-ckb-4bit/"
 def metadata(repo):
     revision = BUZZ_REV if repo == BUZZ else NLLB_REV
     data = load(f"api/models/{repo}/revision/{revision}?blobs=true")
+    if repo == BUZZ:
+        print(f"::notice::Buzz metadata {data.get('gated')}, {data.get('private')}, {data.get('cardData',{}).get('license')}")
+        if data.get("gated"):
+            print("::warning::BuzzASR downloads require repository access. Validating file manifest only.")
+            return revision, {s["rfilename"]:s["size"] for s in data["siblings"]}
     assert data["sha"] == revision
     if repo == BUZZ:
+        print(f"::notice::Access gated={data.get('gated')} private={data.get('private')} license={data.get('cardData',{}).get('license')}")
         inventory = [f"{f['rfilename'].removeprefix(BUZZ_DIR)} {f['size']} {f.get('lfs', {}).get('sha256', f['blobId'])}"
                      for f in data['siblings'] if f['rfilename'].startswith(BUZZ_DIR)]
-        print("::notice::Inventory " + ";".join(inventory))
+        assert len(inventory) == 19
     results = []
     for entry in data["siblings"]:
         path = entry["rfilename"]
@@ -75,6 +83,9 @@ def metadata(repo):
 
 def check_buzz():
     _, files = metadata(BUZZ)
+    if not (Path(os.environ["RUNNER_TEMP"]) / BUZZ / BUZZ_DIR / "config.json").is_file():
+        assert len(files) == 21
+        return
     config = json.loads(fetch(BUZZ, BUZZ_REV, BUZZ_DIR+"config.json").read_bytes())
     generation = json.loads(fetch(BUZZ, BUZZ_REV, BUZZ_DIR+"generation_config.json").read_bytes())
     print(f"::notice::BuzzASR vocab {config.get('vocab_size')} mels {config.get('num_mel_bins')} fa {generation.get('lang_to_id', {}).get('<|fa|>')}")

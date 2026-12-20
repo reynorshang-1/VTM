@@ -31,9 +31,10 @@ jobs:
 
       - name: Check Xcode and device SDK
         run: |
-          xcodebuild -version
-          xcodebuild -version | grep -E '^Xcode 26\.'
-          xcrun --sdk iphoneos --show-sdk-version
+          xcodebuild -version > "$RUNNER_TEMP/xcode-version.txt"
+          grep -E '^Xcode 26\.' "$RUNNER_TEMP/xcode-version.txt"
+          xcrun --sdk iphoneos --show-sdk-version > "$RUNNER_TEMP/sdk-version.txt"
+          cat "$RUNNER_TEMP/sdk-version.txt"
 
       - name: Prepare arm64 device frameworks
         run: |
@@ -104,26 +105,30 @@ jobs:
 
       - name: Verify the downloaded IPA
         run: |
+          set -E
+          trap 'echo "::error title=IPA verification::Line $LINENO failed with status $? while running $BASH_COMMAND"' ERR
           cd "$RUNNER_TEMP/download"
           cmp ../VTM-unsigned.ipa.sha256 VTM-unsigned.ipa.sha256
           shasum -a 256 -c VTM-unsigned.ipa.sha256
-          ditto -x -k VTM-unsigned.ipa .
+          unzip -q VTM-unsigned.ipa
           app=Payload/VTM.app
           test -x "$app/VTM"
           test ! -e "$app/embedded.mobileprovision"
           test ! -e "$app/_CodeSignature"
           test -d "$app/MLKitTranslate_resource.bundle"
-          test "$(plutil -extract DTPlatformName raw "$app/Info.plist")" = iphoneos
+          plutil -extract DTPlatformName raw -o platform.txt "$app/Info.plist"
+          grep -Fx iphoneos platform.txt
           xcrun lipo "$app/VTM" -verify_arch arm64
           xcrun otool -l "$app/VTM" > load-commands.txt
           if grep -F LC_CODE_SIGNATURE load-commands.txt; then
             echo "::error::The archived executable contains a signature"
             exit 1
           fi
-          xcrun otool -L "$app/VTM" | grep -F '@rpath/whisper.framework/whisper'
+          xcrun otool -L "$app/VTM" > libraries.txt
+          grep -F '@rpath/whisper.framework/whisper' libraries.txt
           xcrun lipo "$app/Frameworks/whisper.framework/whisper" -verify_arch arm64
-          xcode=$(xcodebuild -version | head -1)
-          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+          xcode=$(head -1 ../xcode-version.txt)
+          sdk=$(cat ../sdk-version.txt)
           bytes=$(stat -f %z VTM-unsigned.ipa)
           echo "::notice title=Verified unsigned IPA::$xcode, iOS SDK $sdk, arm64, $bytes bytes, SHA-256 $(cut -d' ' -f1 VTM-unsigned.ipa.sha256)"
 

@@ -13,9 +13,12 @@ def fetch(repo, revision, path):
     local = Path(os.environ["RUNNER_TEMP"]) / repo / path
     if not local.exists():
         local.parent.mkdir(exist_ok=True, parents=True)
-        subprocess.run(["curl", "-fsSL", "--retry", "3", "--max-time", "240",
-                        f"https://huggingface.co/{repo}/resolve/{revision}/{path}",
-                        "-o", str(local)], check=True)
+        result = subprocess.run(["curl", "-fsSL", "--retry", "3", "--max-time", "240", "-w", "%{http_code}",
+                        f"https://huggingface.co/{repo}/resolve/{revision}/{path}?download=true",
+                        "-o", str(local)], text=True, stdout=subprocess.PIPE)
+        if result.returncode:
+            print(f"::error::Download failed: {path} HTTP {result.stdout} curl {result.returncode}")
+            result.check_returncode()
     return local
 
 BUZZ = "UIDUser-NSB/BuzzASR-Sorani-CoreML"
@@ -37,6 +40,10 @@ def metadata(repo):
     revision = BUZZ_REV if repo == BUZZ else NLLB_REV
     data = load(f"api/models/{repo}/revision/{revision}?blobs=true")
     assert data["sha"] == revision
+    if repo == BUZZ:
+        inventory = [f"{f['rfilename'].removeprefix(BUZZ_DIR)} {f['size']} {f.get('lfs', {}).get('sha256', f['blobId'])}"
+                     for f in data['siblings'] if f['rfilename'].startswith(BUZZ_DIR)]
+        print("::notice::Inventory " + ";".join(inventory))
     results = []
     for entry in data["siblings"]:
         path = entry["rfilename"]
@@ -46,7 +53,7 @@ def metadata(repo):
                 "onnx/encoder_model_quantized.onnx", "onnx/decoder_model_merged_quantized.onnx"):
             continue
         digest = entry.get("lfs", {}).get("sha256")
-        if repo == BUZZ or path == "tokenizer.json":
+        if (repo == BUZZ and not digest) or path == "tokenizer.json":
             try:
                 local = fetch(repo, revision, path)
                 assert local.stat().st_size == entry["size"]
@@ -95,7 +102,7 @@ def check_nllb():
     if isinstance(model["vocab"], dict):
         tokens.update(model["vocab"])
     langs = {k: tokens[k] for k in ("ckb_Arab", "arb_Arab", "zho_Hans")}
-    print(f"::notice::NLLB {model['type']}, {len(model['vocab'])} entries, {langs}, "
+    print(f"NLLB {model['type']}, {len(model['vocab'])} entries, {langs}, "
           f"normalizer={str(tokenizer['normalizer'])[:180]}, pretokenizer={str(tokenizer['pre_tokenizer'])[:240]}")
     assert len(set(langs.values())) == 3
 

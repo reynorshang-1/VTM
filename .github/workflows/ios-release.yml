@@ -1,0 +1,106 @@
+name: VTM unsigned iOS Release
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, ci/vtm-unsigned-ipa]
+    paths:
+      - '.github/workflows/ios-release.yml'
+      - 'scripts/ci-frameworks.sh'
+      - 'VTM/**'
+      - 'VTM.xcodeproj/**'
+      - 'VTM.xcworkspace/**'
+      - 'Podfile*'
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: macos-26
+    timeout-minutes: 40
+    env:
+      COCOAPODS_DISABLE_STATS: 'true'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Check Xcode and device SDK
+        run: |
+          xcodebuild -version
+          xcodebuild -version | grep -E '^Xcode 26\.'
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Prepare arm64 device frameworks
+        run: |
+          bash scripts/ci-frameworks.sh
+          for name in whisper onnxruntime; do
+            xcrun lipo "Frameworks/$name.framework/$name" -verify_arch arm64
+          done
+
+      - name: Install locked Pods
+        run: |
+          gem install --user-install --no-document cocoapods -v 1.16.2
+          export PATH="$(ruby -r rubygems -e 'puts Gem.user_dir')/bin:$PATH"
+          # The checked-in Podfile checksum is stale. Reject any change to
+          # resolved dependencies, their checksums or the CocoaPods version.
+          cp Podfile.lock "$RUNNER_TEMP/original.lock"
+          pod _1.16.2_ install
+          diff -u <(grep -v '^PODFILE CHECKSUM:' "$RUNNER_TEMP/original.lock") \
+                  <(grep -v '^PODFILE CHECKSUM:' Podfile.lock)
+          cmp Podfile.lock Pods/Manifest.lock
+
+      - name: Build unsigned Release for iPhone
+        run: |
+          set -o pipefail
+          xcodebuild -workspace VTM.xcworkspace -scheme VTM -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' \
+            DEVELOPMENT_TEAM='' ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            build 2>&1 | tee "$RUNNER_TEMP/xcodebuild.log"
+
+      - name: Package and verify unsigned IPA
+        run: |
+          cd "$RUNNER_TEMP"
+          mkdir Payload
+          ditto DerivedData/Build/Products/Release-iphoneos/VTM.app Payload/VTM.app
+          app=Payload/VTM.app
+          plutil -lint "$app/Info.plist"
+          test -x "$app/VTM"
+          xcrun lipo "$app/VTM" -verify_arch arm64
+          test -s "$app/Frameworks/whisper.framework/whisper"
+          test -d "$app/MLKitTranslate_resource.bundle"
+          test ! -e "$app/embedded.mobileprovision"
+          if codesign -d "$app"; then
+            echo "::error::Unexpected signature on VTM.app"
+            exit 1
+          fi
+          ditto -c -k --norsrc --keepParent Payload VTM-unsigned.ipa
+          unzip -tq VTM-unsigned.ipa
+          unzip -Z1 VTM-unsigned.ipa | grep -Fx 'Payload/VTM.app/VTM'
+          shasum -a 256 VTM-unsigned.ipa > VTM-unsigned.ipa.sha256
+          cat VTM-unsigned.ipa.sha256 >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload IPA and SHA-256
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: VTM-unsigned-${{ github.run_number }}
+          path: |
+            ${{ runner.temp }}/VTM-unsigned.ipa
+            ${{ runner.temp }}/VTM-unsigned.ipa.sha256
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Keep compiler output for diagnosis
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: xcodebuild-log
+          path: ${{ runner.temp }}/xcodebuild.log
+          if-no-files-found: ignore
+          retention-days: 7

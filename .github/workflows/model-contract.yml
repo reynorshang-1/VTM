@@ -1,0 +1,18 @@
+name: Offline model compatibility
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/sorani-offline, main]
+    paths: ['.github/workflows/model-contract.yml', 'tests/models/**']
+permissions:
+  contents: read
+jobs:
+  metadata:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Check model formats, available components and language tokens
+        run: python3 tests/models/check_models.py

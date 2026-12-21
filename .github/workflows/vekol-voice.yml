@@ -6,25 +6,48 @@ on:
     branches: [experiment/sorani-speech]
     paths:
       - '.github/workflows/vekol-voice.yml'
+      - 'tests/vekol/**'
+      - 'VTM/Services/Vekol*.swift'
+      - 'VTM/Services/SoraniVoiceModel.swift'
+      - 'VTM/vekol-tts-ckb.json'
 
 permissions:
   contents: read
 
 jobs:
-  contract:
-    runs-on: ubuntu-latest
-    timeout-minutes: 3
+  synthesis:
+    runs-on: macos-26
+    timeout-minutes: 12
     steps:
-      - name: Read the voice model manifest
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build the app voice engine for the runner
+        run: |
+          set -o pipefail
+          bash tests/vekol/run.sh "$RUNNER_TEMP/vekol" 2>&1 | tee "$RUNNER_TEMP/vekol.log"
+      - name: Download the pinned Vekol voice once
+        run: |
+          curl --fail --silent --show-error --location --connect-timeout 20 --max-time 180 \
+            --proto '=https' --proto-redir '=https' \
+            https://huggingface.co/RevgeAI/vekol-tts-ckb-edge/resolve/64037ebd9dedeacb7b946752d474a3a265b3f853/model.onnx \
+            -o "$RUNNER_TEMP/vekol/model.onnx"
+      - name: Synthesize Sorani with networking denied
+        run: |
+          set -o pipefail
+          sandbox-exec -p '(version 1) (allow default) (deny network*)' \
+            "$RUNNER_TEMP/vekol/vekol-smoke" "$RUNNER_TEMP/vekol/model.onnx" \
+            "$GITHUB_WORKSPACE/VTM/vekol-tts-ckb.json" "$RUNNER_TEMP/vekol/sample.wav" 2>&1 | tee -a "$RUNNER_TEMP/vekol.log"
+      - name: Report native build or inference errors
+        if: failure()
         run: |
           python3 - <<'PY'
-          import json
-          from urllib.request import urlopen
-          url = "https://huggingface.co/api/models/RevgeAI/vekol-tts-ckb-edge?blobs=true"
-          with urlopen(url, timeout=25) as response:
-              model = json.load(response)
-          voice = next(file for file in model["siblings"] if file["rfilename"] == "model.onnx")
-          card = model["cardData"]
-          assert not model["gated"] and card["license"] == "cc-by-nc-4.0" and "ckb" in card["language"]
-          print(f"::notice::Vekol revision {model['sha']}, {voice['size']} bytes, SHA-256 {voice['lfs']['sha256']}")
+          import os
+          from pathlib import Path
+          path = Path(os.environ["RUNNER_TEMP"]) / "vekol.log"
+          if path.is_file():
+              lines = path.read_text(errors="replace").splitlines()
+              failures = [line for line in lines if "error" in line.lower()]
+              for line in (failures or lines[-5:])[:8]:
+                  print("::error::" + line[:650].replace("%", "%25"))
           PY

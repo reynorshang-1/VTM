@@ -7,7 +7,8 @@ struct BuzzSmoke {
         // Synthetic input exercises the real model path without recording speech.
         // The returned words are not a test of Sorani recognition accuracy.
         let samples = (0..<32_000).map { Float(0.02 * sin(2 * Double.pi * 220 * Double($0) / 16_000)) }
-        let text = try await SoraniRecognizer.transcribe(samples: samples, directory: directory)
+        let recognizer = try await SoraniRecognizer.prepare(directory: directory)
+        let text = try await recognizer.transcribe(samples: samples)
         print("::notice::BuzzASR loaded all Core ML components and completed local transcription (\(text.count) characters).")
     }
 }

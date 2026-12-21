@@ -13,7 +13,7 @@ nonisolated enum QwenTranslationError: LocalizedError {
         case .unsupportedPair: return "Qwen 试译适用于索拉尼语与中文或阿拉伯语互译。"
         case .modelLoadFailed: return "Qwen 模型加载失败，请检查是否已完整导入指定 GGUF 文件。"
         case .inputTooLong: return "Qwen 输入过长，请分段翻译。"
-        case .outputTooLong: return "Qwen 译文超出长度限制，请分段翻译。"
+        case .outputTooLong: return "Qwen 达到生成上限，未完成译文。"
         case .invalidTranslation: return "Qwen 未生成符合目标语言的译文。可以在模型管理中切回 NLLB。"
         case .inferenceFailed: return "Qwen 本地推理失败。可以在模型管理中切回 NLLB。"
         }
@@ -89,7 +89,7 @@ nonisolated final class QwenLocalSession {
         guard count > 0, count < bytes.count else { throw QwenTranslationError.inferenceFailed }
         let result = String(decoding: bytes.prefix(Int(count)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard pair.accepts(result) else { throw QwenTranslationError.invalidTranslation }
+        guard result != text, pair.accepts(result) else { throw QwenTranslationError.invalidTranslation }
         return result
     }
 }

@@ -2,8 +2,7 @@
 //  TranslationView.swift
 //  VTM
 //
-//  翻译主界面 — 按住说话 + 识别 + 翻译 + TTS
-//  按住录音，松手自动翻译并播放
+//  翻译主界面 — 点按录音、识别、翻译和朗读
 //
 
 import SwiftUI
@@ -17,6 +16,7 @@ struct TranslationView: View {
     @EnvironmentObject var speechRecognizer: SpeechRecognizer
     @EnvironmentObject private var translator: Translator
     @EnvironmentObject private var ttsManager: TTSManager
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var sourceText: String = ""
     @State private var translatedText: String = ""
@@ -31,6 +31,7 @@ struct TranslationView: View {
     @AppStorage("conversationMode") private var conversationMode = false
 
     @State private var recordedPair: (source: String, target: String, detect: Bool)?
+    @State private var recognitionTime: Duration?
     @State private var sourceTextLanguage = "zh"
     @State private var translatedTextLanguage = "en"
 
@@ -42,10 +43,9 @@ struct TranslationView: View {
         usesSoraniASR ? SoraniModel.isInstalled : !WhisperModel.downloadedModels().isEmpty
     }
 
-    /// 是否正在按住录音 (使用 @State，不用 GestureState)
-    @State private var isPressing = false
+    @State private var recordingStart: Task<Void, Never>?
 
-    /// 是否正在转写中（松手后 → 转录完成前）
+    /// 是否正在转写中
     @State private var isTranscribing = false
 
     /// 页面级错误消息（置顶显示，可关闭）
@@ -61,10 +61,6 @@ struct TranslationView: View {
 
     /// 麦克风权限被拒绝提示
     @State private var showMicDeniedAlert = false
-
-    /// 上滑取消录音
-    @State private var dragTranslation: CGSize = .zero
-    @State private var isCancelZone = false
 
     var body: some View {
         GeometryReader { geometry in
@@ -83,7 +79,8 @@ struct TranslationView: View {
 
                         // MARK: - 语言标识（可点击切换 + 交换按钮）
                         languageBar
-                            .disabled(isPressing || isTranscribing || translator.isTranslating)
+                            .disabled(recordingStart != nil || speechRecognizer.isRecording ||
+                                      isTranscribing || translator.isTranslating)
                             .padding(.bottom, 16)
 
                         // 将识别/翻译结果稍微下推
@@ -133,7 +130,14 @@ struct TranslationView: View {
         .onChange(of: translator.sourceLanguage) { _, _ in
             recoverWhisperIfNeeded()
         }
+        .onDisappear(perform: cancelRecording)
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { cancelRecording() }
+        }
         .onChange(of: speechRecognizer.errorMessage) { _, message in
+            if let message { showTopErrorMessage(message) }
+        }
+        .onChange(of: ttsManager.playbackError) { _, message in
             if let message { showTopErrorMessage(message) }
         }
         // 行内语言选择器 Sheet
@@ -418,20 +422,28 @@ struct TranslationView: View {
 
     private var sourceTextSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label(L10n: "识别结果", systemImage: "ear")
-                .font(.caption)
-                .foregroundColor(.secondary)
-                .padding(.horizontal, 4)
+            HStack {
+                Label(L10n: "识别结果", systemImage: "ear")
+                Spacer()
+                if let elapsed = recognitionTime {
+                    let parts = elapsed.components
+                    let seconds = Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+                    Text("\(strings.get("识别耗时")) \(seconds.formatted(.number.precision(.fractionLength(1)))) s")
+                }
+            }
+            .font(.caption)
+            .foregroundColor(.secondary)
+            .padding(.horizontal, 4)
 
             ZStack {
                 ScrollView {
                     Group {
                         if !sourceText.isEmpty {
                             Text(sourceText)
-                        } else if isPressing {
+                        } else if speechRecognizer.isRecording {
                             Text(L10n: "正在聆听...")
-                        } else {
-                            Text(L10n: "按住下方按钮开始说话")
+                        } else if !isTranscribing {
+                            Text(L10n: "点按麦克风开始录音")
                         }
                     }
                         .font(.body)
@@ -451,7 +463,7 @@ struct TranslationView: View {
                             .scaleEffect(0.9)
                             .tint(.orange)
                         HStack(spacing: 4) {
-                            Text(L10n: "识别中")
+                            Text(L10n: speechRecognizer.isPreparingSoraniModel ? "正在加载 BuzzASR" : "识别中")
                                 .font(.subheadline)
                                 .foregroundColor(.orange)
                             AnimatedDots()
@@ -473,6 +485,13 @@ struct TranslationView: View {
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .padding(.horizontal, 4)
+
+            if !translatedText.isEmpty, translator.usedNLLBFallback {
+                Text(L10n: "本句由 NLLB 翻译")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 4)
+            }
 
             ZStack {
                 ScrollView {
@@ -513,18 +532,19 @@ struct TranslationView: View {
                             }
                             .padding(.trailing, 4)
 
-                            // TTS 播放按钮
-                            Button(action: {
-                                speakTranslation(translatedText, language: translatedTextLanguage)
-                            }) {
-                                Image(systemName: ttsManager.isSpeaking
-                                      ? "speaker.wave.2.fill"
-                                      : "speaker.wave.2")
-                                    .font(.title3)
-                                    .foregroundColor(ttsManager.isSpeaking ? .green : .blue)
-                                    .frame(width: 36, height: 36)
+                            if ttsManager.canSpeak(language: Translator.toBCP47(translatedTextLanguage)) {
+                                Button(action: {
+                                    speakTranslation(translatedText, language: translatedTextLanguage)
+                                }) {
+                                    Image(systemName: ttsManager.isSpeaking
+                                          ? "speaker.wave.2.fill"
+                                          : "speaker.wave.2")
+                                        .font(.title3)
+                                        .foregroundColor(ttsManager.isSpeaking ? .green : .blue)
+                                        .frame(width: 36, height: 36)
+                                }
+                                .padding(.trailing, 8)
                             }
-                            .padding(.trailing, 8)
                         }
                     }
                     .animation(.easeInOut, value: translatedText)
@@ -554,6 +574,23 @@ struct TranslationView: View {
                         Spacer()
                     }
                     .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+
+            if !translatedText.isEmpty, !ttsManager.canSpeak(language: Translator.toBCP47(translatedTextLanguage)) {
+                if translatedTextLanguage == "ckb" {
+                    Button {
+                        NotificationCenter.default.post(name: Notification.Name("SwitchToSettingsTab"), object: nil)
+                    } label: {
+                        Text(L10n: "导入索拉尼语音色以朗读")
+                    }
+                    .font(.caption)
+                    .padding(.horizontal, 4)
+                } else {
+                    Text(L10n: "此语言暂无可用的本地音色")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
                 }
             }
         }
@@ -604,88 +641,37 @@ struct TranslationView: View {
                 .padding(.bottom, 4)
             }
 
-            ZStack {
-                // 🌊 波纹扩散动画层（按住时显示）
-                if isPressing {
-                    ForEach(0..<3, id: \.self) { index in
-                        RippleCircle(
-                            color: Color.red,
-                            delay: Double(index) * 0.25,
-                            isPressing: $isPressing
-                        )
-                    }
-                }
-
-                // 外圈脉冲指示
-                Circle()
-                    .stroke(isPressing ? Color.red.opacity(0.35) : Color.blue.opacity(0.18),
-                            lineWidth: 2.5)
-                    .frame(width: isPressing ? 122 : 102, height: isPressing ? 122 : 102)
-                    .scaleEffect(isPressing ? 1.15 : 1.0)
-
-                // 主按钮
-                Circle()
-                    .fill(isPressing ? Color.red : Color.blue)
-                    .frame(width: 82, height: 82)
-                    .shadow(color: (isPressing ? Color.red : Color.blue).opacity(0.5),
-                            radius: isPressing ? 14 : 10)
-
-                Image(systemName: "mic.fill")
+            let recording = speechRecognizer.isRecording
+            let color: Color = recording ? .red : .blue
+            Button(action: toggleRecording) {
+                Image(systemName: recording ? "stop.fill" : "mic.fill")
                     .font(.title)
-                    .foregroundColor(.white)
-                    .scaleEffect(isPressing ? 0.9 : 1.0)
+                    .foregroundStyle(.white)
+                    .frame(width: 82, height: 82)
+                    .background(color, in: Circle())
+                    .shadow(color: color.opacity(0.45), radius: 10)
+                    .frame(width: 104, height: 104)
+                    .overlay(Circle().strokeBorder(color.opacity(0.2), lineWidth: 2.5))
+                    .contentShape(Circle())
             }
-            .scaleEffect(isPressing ? 1.05 : 1.0)
-            .animation(.spring(response: 0.3, dampingFraction: 0.6), value: isPressing)
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        if !isPressing {
-                            isPressing = true
-                            startRecording()
-                        }
-                        // Track drag for cancel: if dragged up > 50pt, enter cancel zone
-                        dragTranslation = value.translation
-                        withAnimation(.easeInOut(duration: 0.15)) {
-                            isCancelZone = value.translation.height < -50
-                        }
-                    }
-                    .onEnded { _ in
-                        let wasCancelled = isCancelZone
-                        isPressing = false
-                        isCancelZone = false
-                        dragTranslation = .zero
-                        if wasCancelled {
-                            speechRecognizer.cancelRecording()
-                            recordedPair = nil
-                            sourceText = ""
-                        } else {
-                            stopRecordingAndTranslate()
-                        }
-                    }
-            )
+            .buttonStyle(.plain)
+            .disabled(recordingStart != nil)
+            .accessibilityLabel(Text(L10n: recording ? "结束录音并翻译" : "点按说话"))
 
-            Group {
-                if isPressing {
-                    if isCancelZone {
-                        Text(L10n: "松开取消")
-                            .font(.caption)
-                            .fontWeight(.medium)
-                            .foregroundColor(.orange)
-                    } else {
-                        VStack(spacing: 2) {
-                            Text(L10n: "松手翻译")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                            Text(L10n: "上滑取消")
-                                .font(.caption2)
-                                .foregroundColor(.secondary.opacity(0.5))
-                        }
-                    }
-                } else if speechRecognizer.isLoadingModel && !usesSoraniASR {
+            if recording {
+                Text(L10n: "结束录音并翻译")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button(role: .cancel, action: cancelRecording) {
+                    Text(L10n: "取消录音")
+                        .frame(minHeight: 44)
+                }
+                .font(.subheadline)
+            } else {
+                if speechRecognizer.isLoadingModel && !usesSoraniASR {
                     ProgressView("正在加载 Whisper…")
                 } else {
-                    Text(L10n: "按住说话")
+                    Text(L10n: "点按说话")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -716,7 +702,6 @@ struct TranslationView: View {
             .background(Color(.systemGray6))
             .cornerRadius(8)
 
-            // 单按钮 — 按住说话
             recordButtonArea
         }
     }
@@ -785,51 +770,41 @@ struct TranslationView: View {
         let target = translator.targetLanguage
         sourceText = text
         sourceTextLanguage = source
+        recognitionTime = nil
         translatedText = ""
         Task { await translateAndPresent(text, source: source, target: target, turn: false) }
     }
 
     private func recoverWhisperIfNeeded() {
-        guard !usesSoraniASR, !isPressing, !isTranscribing, !translator.isTranslating else { return }
+        guard !usesSoraniASR, recordingStart == nil, !speechRecognizer.isRecording,
+              !isTranscribing, !translator.isTranslating else { return }
         Task { await speechRecognizer.loadDefaultModel() }
     }
 
-    private func startRecording() {
-        guard isPressing, !speechRecognizer.isRecording, !isTranscribing, !translator.isTranslating else { return }
-        switch AVAudioSession.sharedInstance().recordPermission {
-        case .undetermined:
-            AVAudioSession.sharedInstance().requestRecordPermission { granted in
-                DispatchQueue.main.async {
-                    if granted && isPressing {
-                        startRecording()
-                    } else if !granted {
-                        showMicDeniedAlert = true
-                        isPressing = false
-                    }
-                }
-            }
-            return
-        case .denied:
-            showMicDeniedAlert = true
-            isPressing = false
-            return
-        case .granted:
-            break
-        @unknown default:
+    private func toggleRecording() {
+        if speechRecognizer.isRecording {
+            stopRecordingAndTranslate()
             return
         }
+        guard recordingStart == nil, !isTranscribing, !translator.isTranslating else { return }
 
         let source = translator.sourceLanguage
         let target = translator.targetLanguage
         let detect = autoDetectLanguage && !fixedSource && !conversationMode
-        Task {
+        recordingStart = Task {
+            defer { recordingStart = nil }
+            let granted = await AVAudioApplication.requestRecordPermission()
+            guard !Task.isCancelled else { return }
+            guard granted else {
+                showMicDeniedAlert = true
+                return
+            }
             if source != "ckb", !speechRecognizer.isModelLoaded {
                 await speechRecognizer.loadDefaultModel()
             }
-            guard isPressing, !isCancelZone else { return }
+            guard !Task.isCancelled else { return }
             guard speechRecognizer.isReady(for: source) else {
                 showTopErrorMessage(source == "ckb" ? "请先导入 BuzzASR 模型。" : "请先加载 Whisper 模型。")
-                isPressing = false
                 return
             }
             do {
@@ -837,19 +812,27 @@ struct TranslationView: View {
                 try speechRecognizer.startRecording(language: detect ? nil : source)
                 recordedPair = (source, target, detect)
                 sourceTextLanguage = source
+                recognitionTime = nil
                 sourceText = ""
                 translatedText = ""
             } catch {
                 showTopErrorMessage("录音启动失败：\(error.localizedDescription)")
-                isPressing = false
             }
         }
+    }
+
+    private func cancelRecording() {
+        recordingStart?.cancel()
+        recordedPair = nil
+        speechRecognizer.cancelRecording()
     }
 
     private func stopRecordingAndTranslate() {
         guard speechRecognizer.isRecording, let pair = recordedPair else { return }
         recordedPair = nil
         isTranscribing = true
+        let clock = ContinuousClock()
+        let started = clock.now
         let turn = conversationMode
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         Task {
@@ -857,10 +840,11 @@ struct TranslationView: View {
             isTranscribing = false
             guard !text.isEmpty else {
                 if speechRecognizer.errorMessage == nil {
-                    showTopErrorMessage("未检测到语音，请长按说话。")
+                    showTopErrorMessage(strings.get("未检测到语音，请再试一次"))
                 }
                 return
             }
+            recognitionTime = started.duration(to: clock.now)
 
             let detected = pair.detect ? LanguageDetector.detectSourceLanguage(text: text, currentLanguage: pair.source) : nil
             let source = detected ?? pair.source
@@ -893,9 +877,7 @@ struct TranslationView: View {
     }
 
     private func speakTranslation(_ text: String, language: String) {
-        if !ttsManager.speak(text: text, language: Translator.toBCP47(language)) {
-            showTopErrorMessage("系统没有可用的 \(Translator.displayName(for: language)) 本地音色。")
-        }
+        ttsManager.speak(text: text, language: Translator.toBCP47(language))
     }
 }
 
@@ -985,61 +967,6 @@ struct LanguagePickerView: View {
                     Button("取消") { dismiss() }
                 }
             }
-        }
-    }
-}
-
-// MARK: - RippleCircle 波纹动画组件
-
-/// 单个波纹扩散圆环 — 从中心向外扩散并逐渐淡出
-/// 用于麦克风按住时的涟漪动画效果
-struct RippleCircle: View {
-    @ObservedObject private var strings = AppStrings.shared
-    let color: Color
-    let delay: Double
-    @Binding var isPressing: Bool
-
-    @State private var scale: CGFloat = 0.6
-    @State private var opacity: Double = 0.5
-
-    var body: some View {
-        Circle()
-            .stroke(color.opacity(opacity), lineWidth: 2)
-            .frame(width: 82, height: 82)
-            .scaleEffect(scale)
-            .opacity(isPressing ? 1 : 0)
-            .onAppear {
-                animate()
-            }
-            .onChange(of: isPressing) { _, newValue in
-                if newValue {
-                    animate()
-                } else {
-                    // 松手时快速淡出
-                    withAnimation(.easeOut(duration: 0.15)) {
-                        scale = 0.6
-                        opacity = 0
-                    }
-                }
-            }
-    }
-
-    private func animate() {
-        // 循环动画：扩散 + 淡出 → 重置 → 重复
-        withAnimation(
-            .easeOut(duration: 0.9)
-            .delay(delay)
-        ) {
-            scale = 1.6
-            opacity = 0
-        }
-
-        // 动画结束后重置，实现循环
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay + 0.9) {
-            guard isPressing else { return }
-            scale = 0.6
-            opacity = 0.5
-            animate()
         }
     }
 }

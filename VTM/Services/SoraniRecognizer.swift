@@ -1,13 +1,20 @@
 import Foundation
 import WhisperKit
 
-nonisolated enum SoraniRecognizer {
+// A prepared instance belongs to a single recording. Loading hands it to the
+// recording task, which is the only caller allowed to transcribe with it.
+nonisolated final class SoraniRecognizer: @unchecked Sendable {
     // This decoder setting identifies the model's training prompt.
     // The app language remains ckb throughout the translation flow.
     private static let decodingLanguage = "fa"
+    private let whisper: LocalWhisperKit
+
+    private init(whisper: LocalWhisperKit) {
+        self.whisper = whisper
+    }
 
     @concurrent
-    static func transcribe(samples: [Float], directory: URL) async throws -> String {
+    static func prepare(directory: URL) async throws -> SoraniRecognizer {
         try Task.checkCancellation()
         let config = WhisperKitConfig(
             modelFolder: directory.path,
@@ -18,9 +25,18 @@ nonisolated enum SoraniRecognizer {
             download: false
         )
         let whisper = try await LocalWhisperKit(config)
+        if Task.isCancelled {
+            await whisper.unloadModels()
+            throw CancellationError()
+        }
+        return SoraniRecognizer(whisper: whisper)
+    }
+
+    @concurrent
+    func transcribe(samples: [Float]) async throws -> String {
         let options = DecodingOptions(
             task: .transcribe,
-            language: decodingLanguage,
+            language: Self.decodingLanguage,
             usePrefillPrompt: true,
             detectLanguage: false,
             skipSpecialTokens: true,
@@ -28,6 +44,7 @@ nonisolated enum SoraniRecognizer {
             concurrentWorkerCount: 1
         )
         do {
+            try Task.checkCancellation()
             let results = try await whisper.transcribe(audioArray: samples, decodeOptions: options)
             await whisper.unloadModels()
             return results.map(\.text).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)

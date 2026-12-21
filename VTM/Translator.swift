@@ -11,6 +11,7 @@ final class Translator: ObservableObject {
     @Published private(set) var isMLKitDownloading = false
     @Published private(set) var setupError: String?
     @Published private(set) var usesQwen = UserDefaults.standard.bool(forKey: "useQwenSorani")
+    @Published private(set) var usedNLLBFallback = false
 
     private let router = TranslationRouter()
     private let qwen = QwenTranslator()
@@ -109,6 +110,7 @@ final class Translator: ObservableObject {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
         guard !isTranslating else { throw TranslatorError.busy }
+        usedNLLBFallback = false
         let source = Self.shortCode(source)
         let target = Self.shortCode(target)
         if source == target { return trimmed }
@@ -116,11 +118,21 @@ final class Translator: ObservableObject {
         isTranslating = true
         defer { isTranslating = false }
 
+        var fallingBackToNLLB = false
         if usesQwen, let pair = QwenTranslationPair(source: source, target: target) {
-            guard QwenModel.isInstalled else { throw QwenModel.Failure.notInstalled }
-            unloadNLLB()
-            NotificationCenter.default.post(name: Notification.Name("NLLBWillLoad"), object: nil)
-            return try await qwen.translate(trimmed, pair: pair)
+            do {
+                guard QwenModel.isInstalled else { throw QwenModel.Failure.notInstalled }
+                unloadNLLB()
+                NotificationCenter.default.post(name: Notification.Name("NLLBWillLoad"), object: nil)
+                return try await qwen.translate(trimmed, pair: pair)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                guard isNLLBDownloaded else {
+                    throw TranslatorError.fallbackUnavailable(error.localizedDescription)
+                }
+                fallingBackToNLLB = true
+            }
         }
 
         qwen.unload()
@@ -128,7 +140,9 @@ final class Translator: ObservableObject {
         if let nllb = engine as? NLLBTranslator, !nllb.isReady {
             try await loadNLLB(nllb)
         }
-        return try await engine.translateAsync(text: trimmed, sourceLang: source, targetLang: target)
+        let translation = try await engine.translateAsync(text: trimmed, sourceLang: source, targetLang: target)
+        usedNLLBFallback = fallingBackToNLLB
+        return translation
     }
 
     private func loadNLLB(_ engine: NLLBTranslator) async throws {
@@ -185,6 +199,13 @@ final class Translator: ObservableObject {
 
 private enum TranslatorError: LocalizedError {
     case busy
+    case fallbackUnavailable(String)
 
-    var errorDescription: String? { "上一条翻译正在处理。" }
+    var errorDescription: String? {
+        switch self {
+        case .busy: return "上一条翻译正在处理。"
+        case .fallbackUnavailable(let reason):
+            return "\(reason) 请在模型管理中安装 NLLB-200，以便自动补译。"
+        }
+    }
 }

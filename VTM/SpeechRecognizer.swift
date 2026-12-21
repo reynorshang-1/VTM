@@ -23,6 +23,7 @@ class SpeechRecognizer: ObservableObject {
     @Published private(set) var isModelLoaded = false
     @Published private(set) var isLoadingModel = false
     @Published private(set) var isTranscribing = false
+    @Published private(set) var isPreparingSoraniModel = false
 
     private var whisperContext: WhisperContext?
     private var audioRecorder: AVAudioRecorder?
@@ -30,12 +31,15 @@ class SpeechRecognizer: ObservableObject {
     private var recordingStartTime: Date?
 
     private var whisperLoad: Task<Void, Never>?
+    private var soraniLoad: Task<Void, Never>?
+    private var preparedSorani: SoraniRecognizer?
+    private var soraniLoadError: Error?
 
     /// 最短有效录音时长（秒），低于此值视为误触
     static let minRecordingDuration: TimeInterval = 0.5
 
     /// 短录音时长阈值 — 低于此值视为"可能误触"，使用更严格的过滤策略
-    /// 提高到 1.2s：用户按住 ~1s 后的短暂噪音（如"小小姐"幻觉）会被更严格地过滤
+    /// 1.2 秒以内的短暂噪音采用更严格的过滤阈值
     static let shortRecordingThreshold: TimeInterval = 1.2
 
     /// 普通录音 RMS 静音阈值 — 低于此值视为静音
@@ -99,6 +103,7 @@ class SpeechRecognizer: ObservableObject {
         whisperLoad?.cancel()
         whisperContext = nil
         isModelLoaded = false
+        releaseSoraniModel()
     }
 
     @objc private func handleMemoryWarning() {
@@ -115,8 +120,14 @@ class SpeechRecognizer: ObservableObject {
         guard !isModelLoaded, !isRecording, !isTranscribing else { return }
         if let pending = whisperLoad {
             await pending.value
-            return
+            if let replacement = whisperLoad {
+                await replacement.value
+                return
+            }
+            guard pending.isCancelled, !isModelLoaded, !isRecording, !isTranscribing else { return }
         }
+        releaseSoraniModel()
+        let pendingSorani = soraniLoad
         NotificationCenter.default.post(name: Notification.Name("WhisperWillLoad"), object: nil)
         isLoadingModel = true
         let task = Task { @MainActor in
@@ -125,6 +136,8 @@ class SpeechRecognizer: ObservableObject {
                 isLoadingModel = false
             }
             do {
+                if let pendingSorani { await pendingSorani.value }
+                try Task.checkCancellation()
                 let context = try await Task.detached(priority: .userInitiated) {
                     try WhisperContext.createContext(path: path)
                 }.value
@@ -147,6 +160,49 @@ class SpeechRecognizer: ObservableObject {
         await loadModel(path: model.fileURL.path)
     }
 
+    private func prepareSoraniModel() {
+        guard soraniLoad == nil, preparedSorani == nil else { return }
+        let pendingWhisper = whisperLoad
+        isPreparingSoraniModel = true
+        soraniLoad = Task(priority: .userInitiated) {
+            defer {
+                soraniLoad = nil
+                isPreparingSoraniModel = false
+            }
+            do {
+                if let pendingWhisper { await pendingWhisper.value }
+                try Task.checkCancellation()
+                let recognizer = try await SoraniRecognizer.prepare(directory: SoraniModel.directory)
+                try Task.checkCancellation()
+                preparedSorani = recognizer
+            } catch {
+                if !Task.isCancelled { soraniLoadError = error }
+            }
+        }
+    }
+
+    private func releaseSoraniModel() {
+        soraniLoad?.cancel()
+        preparedSorani = nil
+        soraniLoadError = nil
+    }
+
+    private func transcribeSorani(_ samples: [Float]) async throws -> String {
+        let clock = ContinuousClock()
+        let start = clock.now
+        if let pending = soraniLoad, pending.isCancelled { await pending.value }
+        if soraniLoadError == nil { prepareSoraniModel() }
+        await soraniLoad?.value
+        if let error = soraniLoadError { throw error }
+        guard let recognizer = preparedSorani else { throw CancellationError() }
+        preparedSorani = nil
+        let decodeStart = clock.now
+        let text = try await recognizer.transcribe(samples: samples)
+        let finish = clock.now
+        VTMLog.speech("BuzzASR model wait \(start.duration(to: decodeStart)), transcription \(decodeStart.duration(to: finish))")
+        return text
+    }
+
     // MARK: - Recording
 
     func startRecording(language: String? = nil) throws {
@@ -160,10 +216,6 @@ class SpeechRecognizer: ObservableObject {
         try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
         try session.setActive(true)
 
-        if language == "ckb" {
-            unload()
-            NotificationCenter.default.post(name: Notification.Name("WhisperWillLoad"), object: nil)
-        }
         let url = recordingFile
         try? FileManager.default.removeItem(at: url)
         let settings: [String: Any] = [
@@ -185,6 +237,11 @@ class SpeechRecognizer: ObservableObject {
             transcribedText = ""
             errorMessage = nil
             isRecording = true
+            if language == "ckb" {
+                unload()
+                NotificationCenter.default.post(name: Notification.Name("WhisperWillLoad"), object: nil)
+                prepareSoraniModel()
+            }
         } catch {
             try? FileManager.default.removeItem(at: url)
             try? session.setActive(false, options: .notifyOthersOnDeactivation)
@@ -220,9 +277,7 @@ class SpeechRecognizer: ObservableObject {
 
             let text: String
             if language == "ckb" {
-                // Wait for a previously cancelled C++ model load to release before loading Core ML.
-                if let pending = whisperLoad { await pending.value }
-                text = try await SoraniRecognizer.transcribe(samples: samples, directory: SoraniModel.directory)
+                text = try await transcribeSorani(samples)
             } else {
                 guard let context = whisperContext else {
                     errorMessage = "Whisper 模型已卸载，请重新录音。"
@@ -248,6 +303,7 @@ class SpeechRecognizer: ObservableObject {
     }
 
     private func finishRecording() {
+        releaseSoraniModel()
         audioRecorder?.stop()
         audioRecorder = nil
         if let url = recordingURL {

@@ -57,7 +57,7 @@ nonisolated final class NLLBTranslator: NSObject, TranslationEngine, @unchecked 
         // Callers load on a background queue. ONNX sessions are published
         // together only after initialization has completed successfully.
         try queue.sync {
-            if stateLock.withLock({ model?.name == name }) { return }
+            if stateLock.withLock({ self.model?.name == name }) { return }
             let generation = stateLock.withLock { loadGeneration }
             let tokenizer = try NLLBTokenizer(contentsOf: tokenizerPath)
             let environment = try ORTEnv(loggingLevel: .warning)

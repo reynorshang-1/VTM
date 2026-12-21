@@ -51,13 +51,13 @@ nonisolated enum NLLBLanguage: String, CaseIterable {
 
 nonisolated enum TokenizerError: LocalizedError {
     case unsupportedLanguage(String)
-    case invalidVocabulary
+    case invalidVocabulary(String)
     case inputTooLong
 
     var errorDescription: String? {
         switch self {
         case .unsupportedLanguage(let code): return "NLLB 模型不支持语言 \(code)。"
-        case .invalidVocabulary: return "NLLB 分词器无效，请重新下载模型。"
+        case .invalidVocabulary(let detail): return "NLLB 分词器无效（\(detail)），请重新下载模型。"
         case .inputTooLong: return "文本过长，请分段翻译。"
         }
     }
@@ -89,21 +89,28 @@ nonisolated final class NLLBTokenizer {
               model["type"] as? String == "BPE",
               var vocabulary = model["vocab"] as? [String: Int],
               let rules = model["merges"] as? [Any] else {
-            throw TokenizerError.invalidVocabulary
+            throw TokenizerError.invalidVocabulary("BPE schema")
         }
         var merges: [Pair: Merge] = [:]
         merges.reserveCapacity(rules.count)
+        let prefix = model["continuing_subword_prefix"] as? String ?? ""
         for (rank, entry) in rules.enumerated() {
             let pair = (entry as? [String]) ?? (entry as? String)?.components(separatedBy: " ") ?? []
-            guard pair.count == 2, let left = vocabulary[pair[0]], let right = vocabulary[pair[1]],
-                  let joined = vocabulary[pair.joined()] else { throw TokenizerError.invalidVocabulary }
+            guard pair.count == 2 else { throw TokenizerError.invalidVocabulary("merge \(rank) has \(pair.count) parts") }
+            guard let left = vocabulary[pair[0]], let right = vocabulary[pair[1]] else {
+                throw TokenizerError.invalidVocabulary("merge \(rank) has an unknown component \(pair)")
+            }
+            let second = pair[1].hasPrefix(prefix) ? String(pair[1].dropFirst(prefix.count)) : pair[1]
+            guard let joined = vocabulary[pair[0] + second] else {
+                throw TokenizerError.invalidVocabulary("merge \(rank) has an unknown result \(pair)")
+            }
             merges[Pair(left: left, right: right)] = Merge(rank: rank, token: joined)
         }
 
         var specialIDs: Set<Int> = []
         for entry in json["added_tokens"] as? [[String: Any]] ?? [] {
             guard let text = entry["content"] as? String, let tokenID = entry["id"] as? Int else {
-                throw TokenizerError.invalidVocabulary
+                throw TokenizerError.invalidVocabulary("malformed added token")
             }
             vocabulary[text] = tokenID
             if entry["special"] as? Bool == true {
@@ -112,14 +119,14 @@ nonisolated final class NLLBTokenizer {
         }
         guard let eos = vocabulary["</s>"], let bos = vocabulary["<s>"],
               let pad = vocabulary["<pad>"], let unknown = vocabulary["<unk>"] else {
-            throw TokenizerError.invalidVocabulary
+            throw TokenizerError.invalidVocabulary("missing special token")
         }
         specialIDs.formUnion([eos, bos, pad, unknown])
         var pieces: [Int: String] = [:]
         pieces.reserveCapacity(vocabulary.count)
         for (piece, tokenID) in vocabulary {
             guard tokenID >= 0, pieces.updateValue(piece, forKey: tokenID) == nil else {
-                throw TokenizerError.invalidVocabulary
+                throw TokenizerError.invalidVocabulary("duplicate or negative token ID \(tokenID)")
             }
         }
 

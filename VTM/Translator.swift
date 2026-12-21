@@ -60,7 +60,7 @@ final class Translator: ObservableObject {
         if targetLanguage != target { targetLanguage = target }
     }
 
-    static func shortCode(_ code: String) -> String {
+    nonisolated static func shortCode(_ code: String) -> String {
         code.lowercased().split(separator: "-").first.map(String.init) ?? code
     }
 

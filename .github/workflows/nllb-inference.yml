@@ -1,0 +1,40 @@
+name: NLLB local inference
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/sorani-offline]
+    paths:
+      - '.github/workflows/nllb-inference.yml'
+      - 'tests/onnx/**'
+      - 'VTM/Services/Translation/NLLB*.swift'
+
+permissions:
+  contents: read
+
+jobs:
+  inference:
+    runs-on: macos-26
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Run the app translation code with the pinned ONNX models
+        shell: bash
+        run: |
+          set -o pipefail
+          bash tests/onnx/run.sh 2>&1 | tee "$RUNNER_TEMP/nllb-smoke.log"
+      - name: Report native build or model errors
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          path = Path(os.environ["RUNNER_TEMP"]) / "nllb-smoke.log"
+          if path.is_file():
+              lines = path.read_text(errors="replace").splitlines()
+              errors = [line for line in lines if "error" in line.lower()]
+              for line in (errors or lines[-5:])[:12]:
+                  print("::error::" + line[:800].replace("%", "%25"))
+          PY

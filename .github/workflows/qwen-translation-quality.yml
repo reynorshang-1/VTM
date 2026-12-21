@@ -25,15 +25,31 @@ jobs:
         run: |
           set -o pipefail
           bash tests/qwen/build-linux.sh "$RUNNER_TEMP/qwen" 2>&1 | tee "$RUNNER_TEMP/qwen-build.log"
-      - name: Download and verify the same Qwen GGUF once
+      - name: Reuse the pinned Qwen model if it has already been downloaded
+        id: model-cache
+        uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: ${{ runner.temp }}/qwen/model.gguf
+          key: qwen3.5-2b-sorani-200ef60d0ebf9f76-q4-k-m
+      - name: Download the pinned Qwen GGUF once when needed
+        if: steps.model-cache.outputs.cache-hit != 'true'
         run: |
           cd "$RUNNER_TEMP/qwen"
           curl --fail --show-error --silent --location --connect-timeout 20 --max-time 420 \
             --proto '=https' --proto-redir '=https' \
             https://huggingface.co/SoftMaxRD/Qwen3.5-2B-Kurdish-Sorani/resolve/2674a8980b5061b2fa7a838312f8f5e883b7b7f3/gguf/qwen3.5-2b-sorani-q4_k_m.gguf \
             -o model.gguf
+      - name: Verify the exact Qwen weight
+        run: |
+          cd "$RUNNER_TEMP/qwen"
           echo '200ef60d0ebf9f76fb1fd94b555dcf3153784b0ce34573cc04df2ea03cce6b56  model.gguf' | sha256sum -c -
           echo "::notice::Verified the pinned Qwen Q4 GGUF"
+      - name: Save the verified model for future runs
+        if: steps.model-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: ${{ runner.temp }}/qwen/model.gguf
+          key: qwen3.5-2b-sorani-200ef60d0ebf9f76-q4-k-m
       - name: Translate directly with Qwen in a network namespace
         run: |
           set -o pipefail

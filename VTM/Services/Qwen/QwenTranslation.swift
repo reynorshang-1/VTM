@@ -36,6 +36,10 @@ nonisolated struct QwenTranslationPair {
         "ckb": "سوپاس بۆ یارمەتیت.",
         "ar": "شكراً على مساعدتك.",
     ]
+    private static let soraniTimeTerms = [
+        ("昨天", "دوێنێ"), ("今天", "ئەمڕۆ"), ("明天", "سبەی"), ("后天", "دووسبەینێ"),
+        ("上午", "بەیانی"), ("下午", "دوای نیوەڕۆ"), ("今晚", "ئەمشەو"),
+    ]
 
     init?(source: String, target: String) {
         guard source != target, source == "ckb" || target == "ckb",
@@ -66,11 +70,26 @@ nonisolated struct QwenTranslationPair {
             exampleLabel = "نموونە"
             sourceLabel = "ئەم دەقە وەربگێڕە"
         }
-        let example = includeExample
+        var example = includeExample
             ? "\n\(exampleLabel)\n\(Self.thankYou[source, default: ""]) → \(Self.thankYou[target, default: ""])\n"
             : ""
+        if source == "zh", target == "ckb" {
+            let terms = Self.soraniTimeTerms.filter { input.contains($0.0) }
+            if !terms.isEmpty {
+                let glossary = terms.map { "\($0.0) → \($0.1)" }.joined(separator: "\n")
+                example += "\nزاراوەکانی کات\n\(glossary)\n"
+                if includeExample {
+                    example += "\nنموونە\n后天晚上八点见。 → دووسبەینێ ئێوارە کاتژمێر هەشت یەکتر دەبینین.\n"
+                }
+            }
+        }
         return "<|im_start|>user\n\(instruction)\n\(example)\n\(sourceLabel)\n\(input)\n<|im_end|>\n" +
             "<|im_start|>assistant\n<think>\n\n</think>\n\n"
+    }
+
+    func normalized(_ result: String) -> String {
+        guard target == "zh" else { return result }
+        return result.applyingTransform(StringTransform(rawValue: "Traditional-Simplified"), reverse: false) ?? result
     }
 
     func outputLimit(for sourceText: String) -> Int32 {
@@ -107,7 +126,7 @@ nonisolated final class QwenLocalSession {
     deinit { vtm_qwen_close(session) }
 
     func translate(_ text: String, pair: QwenTranslationPair) throws -> String {
-        let result = try complete(prompt: pair.prompt(for: text), outputLimit: pair.outputLimit(for: text))
+        let result = pair.normalized(try complete(prompt: pair.prompt(for: text), outputLimit: pair.outputLimit(for: text)))
         try pair.validate(result, translating: text)
         return result
     }

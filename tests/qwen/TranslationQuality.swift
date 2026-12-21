@@ -25,7 +25,7 @@ struct TranslationQuality {
             Sample(source: "zh", target: "ckb", text: "你好呀，", expected: [["سڵاو", "سلاو"]]),
             Sample(source: "ckb", target: "zh", text: "سڵاو", expected: [["你好", "您好", "哈喽", "嗨"]]),
             Sample(source: "ckb", target: "zh", text: "ئەمڕۆ ناچمە نەخۆشخانە.", expected: [["今天"], ["不", "没"], ["医院"]]),
-            Sample(source: "zh", target: "ckb", text: "明天上午九点见。", expected: [["سبەی", "سبەینێ"], ["بەیانی"], ["نۆ", "9", "٩", "۹"]]),
+            Sample(source: "zh", target: "ckb", text: "明天上午九点见。", expected: [["سبەی", "سبەینێ"], ["بەیانی"], ["نۆ", "9", "٩", "۹"], ["دەبین", "بینین", "دیدار", "چاوپێکەوت"]]),
             Sample(source: "ar", target: "ckb", text: "صباح الخير", expected: [["بەیانی"]]),
             Sample(source: "ckb", target: "ar", text: "بەیانی باش", expected: [["صباح"]]),
         ]
@@ -37,14 +37,25 @@ struct TranslationQuality {
             guard let pair = QwenTranslationPair(source: sample.source, target: sample.target) else {
                 throw QwenTranslationError.unsupportedPair
             }
-            let succeeded = check(sample, engine: engine, pair: pair, includeExample: true)
-            if succeeded {
+            let direct = check(sample, engine: engine, pair: pair, includeExample: true)
+            var details = ["with example: \(direct.detail)"]
+            if direct.passed {
                 validCount += 1
-            } else if check(sample, engine: engine, pair: pair, includeExample: false) {
-                validWithoutExample += 1
-            } else if checkEnglishPivot(sample, engine: engine, pair: pair) {
-                validWithPivot += 1
+            } else {
+                let plain = check(sample, engine: engine, pair: pair, includeExample: false)
+                details.append("without example: \(plain.detail)")
+                if plain.passed {
+                    validWithoutExample += 1
+                } else {
+                    let pivot = checkEnglishPivot(sample, engine: engine, pair: pair)
+                    details.append("through English: \(pivot.detail)")
+                    if pivot.passed { validWithPivot += 1 }
+                }
             }
+            let report = details.joined(separator: " | ")
+                .replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "%", with: "%25")
+            print("::notice::\(pair.source)→\(pair.target) \(sample.text) | \(report)")
+            fflush(stdout)
         }
 
         print("::notice::Qwen direct translation retained the expected details in \(validCount)/\(samples.count) inputs using the new prompt with an example.")
@@ -57,11 +68,12 @@ struct TranslationQuality {
         if validCount < samples.count { exit(1) }
     }
 
-    private static func checkEnglishPivot(_ sample: Sample, engine: QwenLocalSession, pair: QwenTranslationPair) -> Bool {
+    private static func checkEnglishPivot(
+        _ sample: Sample, engine: QwenLocalSession, pair: QwenTranslationPair
+    ) -> (passed: Bool, detail: String) {
         let languages = ["zh": "Simplified Chinese", "ckb": "Central Kurdish (Sorani)", "ar": "Modern Standard Arabic"]
         let source = languages[sample.source, default: sample.source]
         let target = languages[sample.target, default: sample.target]
-        let direction = "\(sample.source)→\(sample.target)"
         func prompt(_ input: String, from: String, to: String) -> String {
             let plainInput = input.replacingOccurrences(of: "<|", with: "＜|")
             return "<|im_start|>user\nTranslate the following text from \(from) into \(to). " +
@@ -69,52 +81,52 @@ struct TranslationQuality {
                 "<|im_start|>assistant\n<think>\n\n</think>\n\n"
         }
 
-        defer { fflush(stdout) }
         do {
             let english = try engine.complete(prompt: prompt(sample.text, from: source, to: "English"),
                                               outputLimit: pair.outputLimit(for: sample.text))
-            guard english.range(of: #"\p{Latin}"#, options: .regularExpression) != nil else { return false }
-            let result = try engine.complete(prompt: prompt(english, from: "English", to: target),
-                                             outputLimit: pair.outputLimit(for: sample.text))
-            try pair.validate(result, translating: sample.text)
-            let safe = result.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "%", with: "%25")
-            print("::notice::\(direction) through English | \(sample.text) => \(safe)")
-            return sample.expected.allSatisfy { alternatives in
+            guard english.range(of: #"\p{Latin}"#, options: .regularExpression) != nil else {
+                return (false, "no English translation")
+            }
+            let result = pair.normalized(try engine.complete(
+                prompt: prompt(english, from: "English", to: target),
+                outputLimit: pair.outputLimit(for: sample.text)
+            ))
+            let structurallyValid = (try? pair.validate(result, translating: sample.text)) != nil
+            let passed = structurallyValid && sample.expected.allSatisfy { alternatives in
                 alternatives.contains { result.contains($0) }
             }
+            return (passed, "\(passed ? "pass" : "fail") => \(result)")
         } catch {
-            print("::notice::\(direction) through English | \(sample.text) | \(error.localizedDescription)")
-            return false
+            return (false, error.localizedDescription)
         }
     }
 
     private static func check(
         _ sample: Sample, engine: QwenLocalSession, pair: QwenTranslationPair, includeExample: Bool
-    ) -> Bool {
+    ) -> (passed: Bool, detail: String) {
         let clock = ContinuousClock()
         let start = clock.now
-        let style = includeExample ? "with example" : "without example"
-        let direction = "\(sample.source)→\(sample.target)"
-        defer { fflush(stdout) }
         do {
-            let answer = try engine.complete(prompt: pair.prompt(for: sample.text, includeExample: includeExample),
-                                             outputLimit: pair.outputLimit(for: sample.text))
-            let safe = answer.replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "%", with: "%25")
-            print("::notice::\(direction) \(style) \(start.duration(to: clock.now)) | \(sample.text) => \(safe)")
-            try pair.validate(answer, translating: sample.text)
-            return sample.expected.allSatisfy { alternatives in
+            let answer = pair.normalized(try engine.complete(
+                prompt: pair.prompt(for: sample.text, includeExample: includeExample),
+                outputLimit: pair.outputLimit(for: sample.text)
+            ))
+            let structurallyValid = (try? pair.validate(answer, translating: sample.text)) != nil
+            let passed = structurallyValid && sample.expected.allSatisfy { alternatives in
                 alternatives.contains { answer.contains($0) }
             }
+            return (passed, "\(passed ? "pass" : "fail") \(start.duration(to: clock.now)) => \(answer)")
         } catch {
-            print("::notice::\(direction) \(style) \(sample.text) | \(error.localizedDescription)")
-            return false
+            return (false, error.localizedDescription)
         }
     }
 
     private static func checkExpansionGuard() throws {
-        guard let pair = QwenTranslationPair(source: "zh", target: "ckb") else {
+        guard let pair = QwenTranslationPair(source: "zh", target: "ckb"),
+              let chinese = QwenTranslationPair(source: "ckb", target: "zh") else {
             throw QwenTranslationError.unsupportedPair
         }
+        precondition(chinese.normalized("今天不去醫院。") == "今天不去医院。")
         for text in ["你好，", "你好呀，"] {
             try pair.validate("سڵاو، چۆنی؟", translating: text)
             let paragraph = "سڵاو هاوڕێیان. ئەمڕۆ دەچم بۆ کتێبخانە و دوای ئەوە لەگەڵ هاوڕێکانم یاری دەکەم. سبەی بەیانی کاتژمێر ٩ دەچین بۆ قوتابخانە."

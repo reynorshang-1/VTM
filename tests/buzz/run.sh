@@ -23,4 +23,5 @@ let package = Package(
 SWIFT
 cp "$root/VTM.xcworkspace/xcshareddata/swiftpm/Package.resolved" "$work/Package.resolved"
 swift build --package-path "$work" --disable-automatic-resolution -c release --product BuzzSmoke
-"$work/.build/release/BuzzSmoke" "$1"
+sandbox-exec -p '(version 1) (allow default) (deny network*)' \
+  "$work/.build/release/BuzzSmoke" "$1"

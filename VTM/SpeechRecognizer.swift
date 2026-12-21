@@ -24,6 +24,7 @@ class SpeechRecognizer: ObservableObject {
     @Published private(set) var isLoadingModel = false
     @Published private(set) var isTranscribing = false
     @Published private(set) var isPreparingSoraniModel = false
+    @Published private var preparedSorani: SoraniRecognizer?
 
     private var whisperContext: WhisperContext?
     private var audioRecorder: AVAudioRecorder?
@@ -32,7 +33,6 @@ class SpeechRecognizer: ObservableObject {
 
     private var whisperLoad: Task<Void, Never>?
     private var soraniLoad: Task<Void, Never>?
-    private var preparedSorani: SoraniRecognizer?
     private var soraniLoadError: Error?
 
     /// 最短有效录音时长（秒），低于此值视为误触
@@ -84,33 +84,37 @@ class SpeechRecognizer: ObservableObject {
             name: UIApplication.didReceiveMemoryWarningNotification,
             object: nil
         )
-        // NLLB 即将加载 → Whisper 主动卸载让出内存
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleNLLBWillLoad),
-            name: NSNotification.Name("NLLBWillLoad"),
-            object: nil
-        )
     }
 
     // MARK: - Memory Management
 
-    func isReady(for language: String) -> Bool {
+    var isSoraniModelLoaded: Bool { preparedSorani != nil }
+
+    func canStartRecording(for language: String) -> Bool {
         language == "ckb" ? SoraniModel.isInstalled : isModelLoaded
     }
 
     func unload() {
-        whisperLoad?.cancel()
-        whisperContext = nil
-        isModelLoaded = false
+        releaseWhisperModel()
         releaseSoraniModel()
     }
 
-    @objc private func handleMemoryWarning() {
-        unload()
+    private func releaseWhisperModel() {
+        whisperLoad?.cancel()
+        whisperContext = nil
+        isModelLoaded = false
     }
 
-    @objc private func handleNLLBWillLoad() {
+    func unloadForTranslation() async {
+        // Core ML and whisper.cpp may still be finishing a cancelled load.
+        let pendingWhisper = whisperLoad
+        let pendingSorani = soraniLoad
+        unload()
+        await pendingWhisper?.value
+        await pendingSorani?.value
+    }
+
+    @objc private func handleMemoryWarning() {
         unload()
     }
 
@@ -119,12 +123,13 @@ class SpeechRecognizer: ObservableObject {
     func loadModel(path: String) async {
         guard !isModelLoaded, !isRecording, !isTranscribing else { return }
         if let pending = whisperLoad {
+            let needsReplacement = pending.isCancelled
             await pending.value
             if let replacement = whisperLoad {
                 await replacement.value
                 return
             }
-            guard pending.isCancelled, !isModelLoaded, !isRecording, !isTranscribing else { return }
+            guard needsReplacement, !isModelLoaded, !isRecording, !isTranscribing else { return }
         }
         releaseSoraniModel()
         let pendingSorani = soraniLoad
@@ -160,9 +165,17 @@ class SpeechRecognizer: ObservableObject {
         await loadModel(path: model.fileURL.path)
     }
 
+    func preloadSoraniModel() {
+        guard SoraniModel.isInstalled, !isRecording, !isTranscribing else { return }
+        prepareSoraniModel()
+    }
+
     private func prepareSoraniModel() {
         guard soraniLoad == nil, preparedSorani == nil else { return }
         let pendingWhisper = whisperLoad
+        releaseWhisperModel()
+        soraniLoadError = nil
+        NotificationCenter.default.post(name: Notification.Name("WhisperWillLoad"), object: nil)
         isPreparingSoraniModel = true
         soraniLoad = Task(priority: .userInitiated) {
             defer {
@@ -172,11 +185,16 @@ class SpeechRecognizer: ObservableObject {
             do {
                 if let pendingWhisper { await pendingWhisper.value }
                 try Task.checkCancellation()
+                let started = ContinuousClock.now
                 let recognizer = try await SoraniRecognizer.prepare(directory: SoraniModel.directory)
                 try Task.checkCancellation()
                 preparedSorani = recognizer
+                VTMLog.speech("BuzzASR load \(started.duration(to: .now))")
             } catch {
-                if !Task.isCancelled { soraniLoadError = error }
+                if !Task.isCancelled {
+                    soraniLoadError = error
+                    VTMLog.error("BuzzASR load failed: \(error.localizedDescription)", category: "Speech")
+                }
             }
         }
     }
@@ -207,7 +225,7 @@ class SpeechRecognizer: ObservableObject {
 
     func startRecording(language: String? = nil) throws {
         guard !isRecording, !isTranscribing else { return }
-        guard isReady(for: language ?? "auto") else {
+        guard canStartRecording(for: language ?? "auto") else {
             let instruction = language == "ckb" ? "请先导入 BuzzASR 模型。" : "请先下载并加载 Whisper 模型。"
             throw NSError(domain: "VTM.Audio", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: instruction])
@@ -238,8 +256,6 @@ class SpeechRecognizer: ObservableObject {
             errorMessage = nil
             isRecording = true
             if language == "ckb" {
-                unload()
-                NotificationCenter.default.post(name: Notification.Name("WhisperWillLoad"), object: nil)
                 prepareSoraniModel()
             }
         } catch {
@@ -303,7 +319,6 @@ class SpeechRecognizer: ObservableObject {
     }
 
     private func finishRecording() {
-        releaseSoraniModel()
         audioRecorder?.stop()
         audioRecorder = nil
         if let url = recordingURL {

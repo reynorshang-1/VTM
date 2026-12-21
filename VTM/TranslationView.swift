@@ -124,12 +124,9 @@ struct TranslationView: View {
                 }
             }
         }
-        .onAppear {
-            recoverWhisperIfNeeded()
-            readSiriTranslateText()
-        }
+        .onAppear(perform: readSiriTranslateText)
         .onChange(of: translator.sourceLanguage) { _, _ in
-            recoverWhisperIfNeeded()
+            prepareSelectedSpeechRecognizer()
         }
         .onDisappear(perform: cancelRecording)
         .onChange(of: scenePhase) { _, phase in
@@ -226,11 +223,11 @@ struct TranslationView: View {
                 .fontWeight(.bold)
 
             HStack(spacing: 10) {
-                // Whisper 状态
+                // 语音识别模型状态
                 engineChip(
                     icon: "waveform.circle.fill",
                     label: usesSoraniASR ? "BuzzASR" : "Whisper",
-                    isReady: speechRecognizer.isReady(for: translator.sourceLanguage),
+                    isReady: usesSoraniASR ? speechRecognizer.isSoraniModelLoaded : speechRecognizer.isModelLoaded,
                     badge: "必需"
                 )
 
@@ -288,6 +285,15 @@ struct TranslationView: View {
                         badge: translator.isUsingMLKit ? "后备" : "必需"
                     )
                 }
+            }
+
+            if speechRecognizer.isPreparingSoraniModel && !speechRecognizer.isLoadingModel &&
+                !isTranscribing && !translator.isTranslating {
+                ProgressView {
+                    Text(L10n: "正在加载 BuzzASR")
+                        .font(.caption)
+                }
+                .controlSize(.small)
             }
         }
     }
@@ -781,10 +787,18 @@ struct TranslationView: View {
         Task { await translateAndPresent(text, source: source, target: target, turn: false) }
     }
 
-    private func recoverWhisperIfNeeded() {
-        guard !usesSoraniASR, recordingStart == nil, !speechRecognizer.isRecording,
+    private func prepareSelectedSpeechRecognizer() {
+        guard recordingStart == nil, !speechRecognizer.isRecording,
               !isTranscribing, !translator.isTranslating else { return }
-        Task { await speechRecognizer.loadDefaultModel() }
+        if usesSoraniASR {
+            speechRecognizer.preloadSoraniModel()
+        } else {
+            Task {
+                guard !usesSoraniASR, !translator.isTranslating,
+                      !speechRecognizer.isPreparingSoraniModel, !speechRecognizer.isSoraniModelLoaded else { return }
+                await speechRecognizer.loadDefaultModel()
+            }
+        }
     }
 
     private func toggleRecording() {
@@ -809,7 +823,7 @@ struct TranslationView: View {
                 await speechRecognizer.loadDefaultModel()
             }
             guard !Task.isCancelled else { return }
-            guard speechRecognizer.isReady(for: source) else {
+            guard speechRecognizer.canStartRecording(for: source) else {
                 showTopErrorMessage(source == "ckb" ? "请先导入 BuzzASR 模型。" : "请先加载 Whisper 模型。")
                 return
             }
@@ -866,7 +880,9 @@ struct TranslationView: View {
 
     private func translateAndPresent(_ text: String, source: String, target: String, turn: Bool) async {
         do {
-            let result = try await translator.translateAsync(text: text, source: source, target: target)
+            let result = try await translator.translateAsync(
+                text: text, source: source, target: target, speechRecognizer: speechRecognizer
+            )
             translatedText = result.text
             translatedTextLanguage = target
             translationEngine = result.engine

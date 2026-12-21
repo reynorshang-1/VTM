@@ -18,6 +18,7 @@ struct VTMApp: App {
     @AppStorage("appColorScheme") private var appColorScheme = "system"
     @AppStorage("hasCompletedOnboarding") private var hasCompletedOnboarding = false
     @State private var hasAppeared = false
+    @State private var didEnterBackground = false
     @State private var languageID = UUID()
     @Environment(\.scenePhase) private var scenePhase
 
@@ -66,6 +67,12 @@ struct VTMApp: App {
                             if newPhase == .background || newPhase == .inactive {
                                 CrashDiagnostics.closeFile()
                             }
+                            if newPhase == .background {
+                                didEnterBackground = true
+                            } else if newPhase == .active, didEnterBackground {
+                                didEnterBackground = false
+                                prepareSpeechRecognizer()
+                            }
                         }
                 } else {
                     OnboardingView()
@@ -75,8 +82,15 @@ struct VTMApp: App {
     }
 
     private func prepareSpeechRecognizer() {
-        guard translator.sourceLanguage != "ckb", !translator.isTranslating else { return }
-        Task { await speechRecognizer.loadDefaultModel() }
+        guard !translator.isTranslating else { return }
+        if SoraniModel.isInstalled {
+            speechRecognizer.preloadSoraniModel()
+        } else if translator.sourceLanguage != "ckb" {
+            Task {
+                guard !translator.isTranslating, !SoraniModel.isInstalled else { return }
+                await speechRecognizer.loadDefaultModel()
+            }
+        }
     }
 
     private var colorScheme: ColorScheme? {

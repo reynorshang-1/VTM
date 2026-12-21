@@ -110,7 +110,9 @@ final class Translator: ObservableObject {
         usesQwen && QwenTranslationPair(source: sourceLanguage, target: targetLanguage) != nil
     }
 
-    func translateAsync(text: String, source: String, target: String) async throws -> TranslationResult {
+    func translateAsync(
+        text: String, source: String, target: String, speechRecognizer: SpeechRecognizer
+    ) async throws -> TranslationResult {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return TranslationResult(text: "", engine: nil) }
         guard !isTranslating else { throw TranslatorError.busy }
@@ -125,7 +127,7 @@ final class Translator: ObservableObject {
             do {
                 guard QwenModel.isInstalled else { throw QwenModel.Failure.notInstalled }
                 unloadNLLB()
-                NotificationCenter.default.post(name: Notification.Name("NLLBWillLoad"), object: nil)
+                await speechRecognizer.unloadForTranslation()
                 let translation = try await qwen.translate(trimmed, pair: pair)
                 return TranslationResult(text: translation, engine: "Qwen · 试译")
             } catch is CancellationError {
@@ -140,13 +142,13 @@ final class Translator: ObservableObject {
         qwen.unload()
         let engine = router.selectEngine(for: source, targetLang: target)
         if let nllb = engine as? NLLBTranslator, !nllb.isReady {
-            try await loadNLLB(nllb)
+            try await loadNLLB(nllb, speechRecognizer: speechRecognizer)
         }
         let translation = try await engine.translateAsync(text: trimmed, sourceLang: source, targetLang: target)
         return TranslationResult(text: translation, engine: engine.engineName)
     }
 
-    private func loadNLLB(_ engine: NLLBTranslator) async throws {
+    private func loadNLLB(_ engine: NLLBTranslator, speechRecognizer: SpeechRecognizer) async throws {
         let model = NLModel.distilled600M
         guard model.isFullyDownloaded, let encoder = model.encoderPath,
               let decoder = model.decoderPath, let tokenizer = model.tokenizerPath else {
@@ -154,7 +156,7 @@ final class Translator: ObservableObject {
         }
         isNLLBLoading = true
         defer { isNLLBLoading = false }
-        NotificationCenter.default.post(name: Notification.Name("NLLBWillLoad"), object: nil)
+        await speechRecognizer.unloadForTranslation()
         let name = model.name
         try await Task.detached(priority: .userInitiated) {
             try engine.loadModel(named: name, encoderPath: encoder, decoderPath: decoder, tokenizerPath: tokenizer)

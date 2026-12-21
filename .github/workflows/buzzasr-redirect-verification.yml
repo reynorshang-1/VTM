@@ -1,0 +1,44 @@
+name: Verify BuzzASR redirect handling
+
+on:
+  push:
+    branches: [diagnostics/buzzasr-transport]
+    paths: [.github/workflows/buzzasr-redirect-verification.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  small-file:
+    runs-on: macos-26
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Reproduce the exact size cap with a local redirect
+        run: python3 -B tests/models/test_buzz_redirect.py
+      - name: Verify the corrected transfer for the single failing asset
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python3 -B - <<'PY'
+          import os
+          import sys
+          import tempfile
+          from pathlib import Path
+          sys.path.insert(0, "tests/models")
+          from download_buzz import DownloadError, download_file
+
+          token = os.environ.pop("HF_TOKEN", "").strip()
+          if not token or not token.isascii() or any(c.isspace() for c in token):
+              raise SystemExit("::error::HF_TOKEN is missing or unusable")
+          with tempfile.TemporaryDirectory() as tmp:
+              try:
+                  download_file(token, Path(tmp),
+                                "AudioEncoder.mlmodelc/analytics/coremldata.bin", 243,
+                                "4a70e51c7a786650f9a1f694a2f7dd9d31ec3309d6d715976315c18e7c2c39fd")
+              except DownloadError as error:
+                  raise SystemExit(f"::error title=BuzzASR file::{error}") from None
+          print("::notice::The previously failing model file now downloads through the CDN and matches its pinned hash.")
+          PY

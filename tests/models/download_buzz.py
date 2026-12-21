@@ -16,6 +16,9 @@ REPOSITORY = "UIDUser-NSB/BuzzASR-Sorani-CoreML"
 REVISION = "36db7870d0b7934369dc7893f932f578af15c3b4"
 MODEL_DIRECTORY = "buzzasr-sorani-ckb-4bit/"
 HUB = "https://huggingface.co"
+# Some curl versions enforce max-filesize on the HTTP redirect response.
+# Leave room for that response and verify the exact asset size separately.
+MIN_TRANSFER_LIMIT = 64 * 1024
 
 
 class DownloadError(Exception):
@@ -70,7 +73,7 @@ def download_file(token, directory, name, size, digest):
     result = subprocess.run(
         ["curl", "--disable", "--fail", "--silent", "--location", "--retry", "0",
          "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "20",
-         "--max-time", "240", "--max-filesize", str(size),
+         "--max-time", "240", "--max-filesize", str(max(size, MIN_TRANSFER_LIMIT)),
          "--header", "@-", "--output", str(target),
          "--write-out", "%{response_code}\n%{url_effective}\n%header{x-error-code}", url],
         input=f"Authorization: Bearer {token}\n",

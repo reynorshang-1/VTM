@@ -1,0 +1,86 @@
+name: Diagnose BuzzASR download transport
+
+on:
+  push:
+    branches: [diagnostics/buzzasr-transport]
+    paths: [.github/workflows/buzzasr-transport.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  small-file:
+    runs-on: macos-26
+    timeout-minutes: 4
+    steps:
+      - name: Check the exact model file that failed
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          import subprocess
+          import tempfile
+          from pathlib import Path
+          from urllib.parse import urljoin, urlsplit
+
+          token = os.environ.pop("HF_TOKEN", "").strip()
+          if not token or not token.isascii() or any(c.isspace() for c in token):
+              raise SystemExit("::error::HF_TOKEN is missing or unusable")
+          url = ("https://huggingface.co/UIDUser-NSB/BuzzASR-Sorani-CoreML/resolve/"
+                 "36db7870d0b7934369dc7893f932f578af15c3b4/"
+                 "buzzasr-sorani-ckb-4bit/AudioEncoder.mlmodelc/analytics/coremldata.bin")
+          version = subprocess.check_output(["curl", "--version"], text=True).splitlines()[0]
+          print(f"::notice::{version}")
+          with tempfile.TemporaryDirectory() as tmp:
+              dest = Path(tmp) / "probe"
+              result = subprocess.run(
+                  ["curl", "--disable", "--fail", "--silent", "--show-error",
+                   "--location", "--retry", "0", "--proto", "=https", "--proto-redir", "=https",
+                   "--connect-timeout", "20", "--max-time", "60", "--max-filesize", "243",
+                   "--header", "@-", "--output", str(dest), "--dump-header", "-",
+                   "--write-out", "\nCURL_METRICS=%{json}", url],
+                  input=f"Authorization: Bearer {token}\n",
+                  text=True, capture_output=True, check=False,
+              )
+              headers, _, metrics = result.stdout.rpartition("\nCURL_METRICS=")
+              data = json.loads(metrics) if metrics else {}
+              host = urlsplit(url).hostname
+              base = url
+              for line in headers.splitlines():
+                  if re.match(r"^HTTP/[\d.]+ \d{3}", line):
+                      print(f"::notice::Response {line.split(' ', 2)[1]} for {host}")
+                  elif line.lower().startswith("location:"):
+                      base = urljoin(base, line.split(":", 1)[1].strip())
+                      host = urlsplit(base).hostname
+                      if host and re.fullmatch(r"[a-zA-Z0-9.-]{1,150}", host):
+                          print(f"::notice::Redirect destination host {host}")
+              print(f"::notice::curl exit {result.returncode}, HTTP {data.get('response_code')}, "
+                    f"proxy CONNECT {data.get('http_connect')}, redirects {data.get('num_redirects')}, "
+                    f"downloaded {data.get('size_download')} bytes")
+              if result.returncode:
+                  message = result.stderr.lower()
+                  possible = {
+                      "connect tunnel failed": "HTTPS proxy rejected the CONNECT tunnel",
+                      "connection reset by peer": "peer reset the connection",
+                      "failure when receiving data": "connection failed while receiving data",
+                      "ssl certificate problem": "TLS certificate verification failed",
+                      "maximum file size exceeded": "response exceeded the size limit",
+                      "operation timed out": "request timed out",
+                      "http/2 stream": "HTTP/2 stream closed with an error",
+                      "the requested url returned error": "HTTP request was rejected",
+                      "could not resolve host": "redirect host name resolution failed",
+                  }
+                  reason = next((v for k, v in possible.items() if k in message), "curl returned an unclassified error")
+                  raise SystemExit(f"::error title=BuzzASR transfer::{reason}")
+              if not dest.is_file():
+                  raise SystemExit("::error::The download yielded no file")
+              contents = dest.read_bytes()
+              digest = hashlib.sha256(contents).hexdigest()
+              if len(contents) != 243 or digest != "4a70e51c7a786650f9a1f694a2f7dd9d31ec3309d6d715976315c18e7c2c39fd":
+                  raise SystemExit("::error::The asset failed the pinned size or SHA-256 check")
+              print("::notice::The previously failing 243-byte file passed authenticated download and SHA-256 verification.")
+          PY

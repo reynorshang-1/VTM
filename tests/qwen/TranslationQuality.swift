@@ -20,32 +20,39 @@ struct TranslationQuality {
         print("::notice::Qwen model loaded in \(start.duration(to: clock.now))")
         fflush(stdout)
 
-        for text in ["بەیەکەوە لە بە", "بەیەکەوە له به", "سڵاو", "ئەمڕۆ ناچمە نەخۆشخانە."] {
-            guard let pair = QwenTranslationPair(source: "ckb", target: "zh") else {
-                throw QwenTranslationError.unsupportedPair
+        let chinese = QwenTranslationPair(source: "ckb", target: "zh")!
+        let startUser = "<|im_start|>user\n"
+        let startAnswer = "\n<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+        let instruction = "把索拉尼库尔德语译成简体中文。保留原意、数字和否定。若原文是片段，只译现有文字并保留残句。"
+        let example = "سوپاس بۆ یارمەتیت. → 谢谢你的帮助。\nلە ماڵەوە → 在家\nبۆ... → 为了……"
+        func generate(_ prompt: String, text: String) -> String {
+            do {
+                return chinese.normalized(try engine.complete(prompt: prompt, outputLimit: chinese.outputLimit(for: text)))
+                    .replacingOccurrences(of: "\n", with: " / ").replacingOccurrences(of: "%", with: "%25")
+            } catch {
+                return error.localizedDescription
             }
-            let answer = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
-            let example = "示例\nسوپاس بۆ یارمەتیت. → 谢谢你的帮助。"
-            let prefix = "<|im_start|>user\n"
+        }
+        for text in ["بەیەکەوە لە بە", "بەیەکەوە له به", "سڵاو", "ئەمڕۆ ناچمە نەخۆشخانە.", "لە ساڵی ٢٠٢٦دا", "بەیەکەوە دەچین بۆ بازاڕ."] {
+            let examples = """
+            <|im_start|>system
+            \(instruction)<|im_end|>
+            \(startUser)بۆ...\(startAnswer)为了……<|im_end|>
+            \(startUser)سوپاس بۆ یارمەتیت.\(startAnswer)谢谢你的帮助。<|im_end|>
+            \(startUser)\(text)\(startAnswer)
+            """
             let candidates = [
-                ("original", pair.prompt(for: text)),
-                ("marked", "\(prefix)请把索拉尼库尔德语原文翻译成简体中文。只输出译文，保留原意、数字和否定。\n\(example)\n\n[原文]\n\(text)\n[/原文]\n\(answer)"),
-                ("plain", "\(prefix)把索拉尼库尔德语翻译成简体中文。只输出译文。原文不完整时，只翻译能确定的内容。\n\n\(text)\n\(answer)"),
-                ("chat-example", "<|im_start|>system\n你是索拉尼库尔德语到简体中文的翻译器。将用户的文字译成简体中文，只输出译文，保留数字和否定。原文不完整时，只翻译能确定的内容。<|im_end|>\n\(prefix)سوپاس بۆ یارمەتیت.\(answer)谢谢你的帮助。<|im_end|>\n\(prefix)\(text)\(answer)"),
-                ("sorani-instruction", "\(prefix)ئەم دەقەی کوردیی سۆرانی وەربگێڕە بۆ چینیی سادە. تەنها وەرگێڕانەکە بنووسە.\n\n\(text)\n\(answer)"),
+                ("prefill", "\(startUser)\(instruction)\n\(example)\n\n索拉尼语：\(text)\(startAnswer)简体中文："),
+                ("source-first", "\(startUser)\(text)\n\n把上面的索拉尼库尔德语译成简体中文。保留数字和否定。如果语音转写不完整，只翻译已有词组。\(startAnswer)"),
+                ("role-examples", examples),
+                ("ellipsis", chinese.prompt(for: text + "…")),
+                ("lookup", "\(startUser)这段索拉尼语是录音转写：\n\(text)\n\n请用简体中文表达可以确定的意思，保留数字和否定。原句可能是片段，只输出译文。\(startAnswer)"),
+                ("plain-prefill", "\(startUser)\(instruction)\n\n\(text)\(startAnswer)"),
             ]
-            var reports: [String] = []
-            for (name, prompt) in candidates {
-                let result: String
-                do {
-                    result = pair.normalized(try engine.complete(prompt: prompt, outputLimit: pair.outputLimit(for: text)))
-                } catch {
-                    result = error.localizedDescription
-                }
-                let report = result.replacingOccurrences(of: "\n", with: " | ")
-                    .replacingOccurrences(of: "%", with: "%25")
-                reports.append("\(name) => \(report)")
-            }
+            var reports = candidates.map { "\($0.0) => \(generate($0.1, text: text))" }
+            let english = generate("\(startUser)Translate the Sorani Kurdish transcript to English. If the utterance is unfinished, translate only what is given. Only output English.\n\n\(text)\(startAnswer)English: ", text: text)
+            let pivot = generate("\(startUser)把这段英语译成简体中文，只输出译文。\n\n\(english)\(startAnswer)", text: text)
+            reports.append("pivot => \(english) / \(pivot)")
             print("::notice::Probe \(text) | \(reports.joined(separator: " | "))")
             fflush(stdout)
         }

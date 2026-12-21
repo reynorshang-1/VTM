@@ -1,0 +1,37 @@
+name: BuzzASR authenticated download
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/sorani-offline]
+    paths: [.github/workflows/buzzasr-download.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  download:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check HF_TOKEN binding on the download runner
+        env:
+          HAS_HF_SECRET: ${{ secrets.HF_TOKEN != '' }}
+          HAS_HF_ACTIONS_VARIABLE: ${{ vars.HF_TOKEN != '' }}
+        run: |
+          if [[ "$HAS_HF_SECRET" != true ]]; then
+            if [[ "$HAS_HF_ACTIONS_VARIABLE" == true ]]; then
+              echo "::error title=HF_TOKEN unavailable::HF_TOKEN exists as a GitHub Actions variable. Bind it as an Actions secret for the download job."
+            else
+              echo "::error title=HF_TOKEN unavailable::The download runner did not receive a GitHub Actions secret named HF_TOKEN."
+            fi
+            exit 1
+          fi
+          echo "::notice::HF_TOKEN is bound to this GitHub Actions job."
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Download and verify the pinned model once
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: python3 tests/models/download_buzz.py "$RUNNER_TEMP/buzzasr-sorani-ckb-4bit"

@@ -34,3 +34,7 @@ Qwen 处理文字。索拉尼语录音仍需安装 BuzzASR Core ML 识别模型�
 - `VTM/Services/Qwen/VTMQwen.c` 和 `QwenTranslation.swift` 使用固定的非思考提示、逐 token 解码和每句独立上下文。`QwenTranslator.swift` 串行推理，在 Whisper 准备加载和系统内存警告时释放会话。
 - `VTM/Translator.swift` 仅在显式开启试译并匹配四个目标方向时分流到 Qwen。`QwenModelView.swift` 提供导入与开关。
 - GitHub Actions 使用 macOS 构建 arm64 Release，并校验 IPA 内的 llama.cpp。单独的 Qwen 工作流在禁止网络的进程里运行固定权重的四向样本。
+
+## 试验版构建记录
+
+提交 `af137da` 在 Xcode 26.6 下通过 arm64 Release 编译和打包校验。IPA 为 98,926,358 字节，SHA-256 为 `4752bb0e4bc4375acb2982c85c59fff707b378e5365687cbdf9d501045a8ea99`。NLLB 分词回归测试通过。手机端的延迟和飞行模式下的语音流程需要用侧载设备验证。 [构建记录](https://github.com/reynorshang-1/VTM/actions/runs/50744955251) · [未签名 IPA](https://github.com/reynorshang-1/VTM/actions/runs/50744955251/artifacts/17413978023)

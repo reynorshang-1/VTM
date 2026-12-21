@@ -251,8 +251,7 @@ struct TranslationView: View {
                     engineChip(
                         icon: "globe",
                         label: "Qwen · 试译",
-                        isReady: QwenModel.isInstalled,
-                        badge: "试验"
+                        isReady: QwenModel.isInstalled
                     )
                 } else if translator.isNLLBReady {
                     engineChip(

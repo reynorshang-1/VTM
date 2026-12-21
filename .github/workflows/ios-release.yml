@@ -81,6 +81,7 @@ jobs:
           xcrun lipo "$app/VTM" -verify_arch arm64
           test -s "$app/Frameworks/whisper.framework/whisper"
           test -s "$app/Frameworks/llama.framework/llama"
+          grep -F 'The ggml authors' "$app/llama.cpp-LICENSE.txt"
           test -d "$app/MLKitTranslate_resource.bundle"
           test ! -e "$app/embedded.mobileprovision"
           if codesign -d "$app"; then
@@ -122,6 +123,7 @@ jobs:
           test ! -e "$app/embedded.mobileprovision"
           test ! -e "$app/_CodeSignature"
           test -d "$app/MLKitTranslate_resource.bundle"
+          grep -F 'The ggml authors' "$app/llama.cpp-LICENSE.txt"
           plutil -extract DTPlatformName raw -o platform.txt "$app/Info.plist"
           grep -Fx iphoneos platform.txt
           xcrun lipo "$app/VTM" -verify_arch arm64

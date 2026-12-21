@@ -6,6 +6,7 @@ nonisolated enum QwenModel {
     static let repository = URL(string: "https://huggingface.co/SoftMaxRD/Qwen3.5-2B-Kurdish-Sorani/blob/\(revision)/gguf/\(filename)")!
     private static let bytes: Int64 = 1_285_207_968
     private static let digest = "200ef60d0ebf9f76fb1fd94b555dcf3153784b0ce34573cc04df2ea03cce6b56"
+    private static let storageLock = NSLock()
 
     private static var directory: URL {
         URL.applicationSupportDirectory
@@ -38,12 +39,18 @@ nonisolated enum QwenModel {
         excluded.isExcludedFromBackup = true
         var localDirectory = staging
         try localDirectory.setResourceValues(excluded)
-        if isInstalled { return }
-        try remove()
-        try manager.moveItem(at: staging, to: directory)
+        try storageLock.withLock {
+            guard !isInstalled else { return }
+            try removeModelDirectory()
+            try manager.moveItem(at: staging, to: directory)
+        }
     }
 
     static func remove() throws {
+        try storageLock.withLock { try removeModelDirectory() }
+    }
+
+    private static func removeModelDirectory() throws {
         if FileManager.default.fileExists(atPath: directory.path) {
             try FileManager.default.removeItem(at: directory)
         }

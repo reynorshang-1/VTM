@@ -1,0 +1,46 @@
+name: Check Sorani translation model contracts
+
+on:
+  push:
+    branches: [experiment/qwen-sorani]
+    paths: [.github/workflows/qwen-model-contract.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read public model metadata without downloading weights
+        run: |
+          python3 - <<'PY'
+          import json
+          import urllib.request
+
+          def load(path):
+              req = urllib.request.Request("https://huggingface.co/" + path, headers={"User-Agent": "VTM/1.0"})
+              with urllib.request.urlopen(req, timeout=20) as response:
+                  return json.load(response)
+
+          qwen = "SoftMaxRD/Qwen3.5-2B-Kurdish-Sorani"
+          data = load(f"api/models/{qwen}?blobs=true")
+          file = next(f for f in data["siblings"] if f["rfilename"] == "gguf/qwen3.5-2b-sorani-q4_k_m.gguf")
+          card = data.get("cardData") or {}
+          print(f"::notice::Qwen revision {data['sha']}, access gated={data.get('gated')}, "
+                f"task={data.get('pipeline_tag')}, license={card.get('license')}, languages={card.get('language')}")
+          print(f"::notice::Qwen Q4_K_M size {file['size']}, SHA-256 {file['lfs']['sha256']}")
+          config = load(f"{qwen}/resolve/{data['sha']}/config.json")
+          print(f"::notice::Qwen architecture {config.get('architectures')}, model type {config.get('model_type')}")
+          with urllib.request.urlopen(f"https://huggingface.co/{qwen}/raw/{data['sha']}/README.md", timeout=20) as response:
+              lines = response.read(200_000).decode("utf-8", errors="replace").splitlines()
+          for line in [line.strip() for line in lines if any(term in line.lower() for term in
+                        ("translation", "translate", "thinking", "chat template", "chatml", "benchmark", "arabic", "chinese"))][:12]:
+              print("::notice::" + line[:420].replace("%", "%25"))
+          seamless = load("api/models/facebook/seamless-m4t-medium?blobs=true")
+          files = [(f['rfilename'], f.get('size')) for f in seamless["siblings"]
+                   if f['rfilename'].endswith((".safetensors", ".bin", ".pt"))]
+          print(f"::notice::SeamlessM4T-Medium revision {seamless['sha']}, "
+                f"license={(seamless.get('cardData') or {}).get('license')}, checkpoints {files[:8]}")
+          PY

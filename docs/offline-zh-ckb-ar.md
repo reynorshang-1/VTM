@@ -32,3 +32,10 @@
 应用使用 **ckb** 标记索拉尼语，NLLB 使用 **ckb_Arab**。BuzzASR 的 **fa** 参数只用于 WhisperKit 解码。缺少本地模型时，VTM 会提示准备模型。译文朗读取决于系统音色。
 
 macOS 的 Core ML 检查使用合成音频，能验证组件装载和转写调用。手机麦克风、语言包、音色、内存与飞行模式仍需实机验收。
+
+## 当前构建结果
+
+- Ubuntu Runner 使用已绑定的 Hugging Face Secret 下载并校验了固定版本的 19 个 BuzzASR 文件，共 898,180,142 字节。[下载验证](https://github.com/reynorshang-1/VTM/actions/runs/50729406727/attempts/2)
+- 提交 2cb0582 通过 Xcode 26.6 的 iOS arm64 Release 编译、打包和回下载校验。Artifact ZIP 内含 VTM-unsigned.ipa 和 SHA-256 文件。IPA 仍需重新签名后安装。[下载 IPA](https://github.com/reynorshang-1/VTM/actions/runs/50732647173/artifacts/17409575307)
+- NLLB 的六向词表检查通过。禁网 ONNX 测试跑完了涉及索拉尼语的四个翻译方向。中译索拉尼的「你好世界」样例出现了词义偏差，需继续评估模型质量。[ONNX 推理记录](https://github.com/reynorshang-1/VTM/actions/runs/50732647169)
+- macOS 上的 BuzzASR 首个受限文件通过认证。随后下载 AudioEncoder.mlmodelc/analytics/coremldata.bin 时收到 HTTP 302，curl 退出码 56。Core ML 转写检查因此跳过，未重复下载。[macOS 检查记录](https://github.com/reynorshang-1/VTM/actions/runs/50732647173/job/156551355396)

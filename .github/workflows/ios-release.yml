@@ -20,7 +20,7 @@ permissions:
 
 jobs:
   release:
-    runs-on: macos-26
+    runs-on: ${{ github.ref_name == 'experiment/sorani-speech' && 'macos-15' || 'macos-26' }}
     timeout-minutes: 40
     env:
       COCOAPODS_DISABLE_STATS: 'true'
@@ -31,6 +31,10 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+
+      - name: Select Xcode 26.3 on the macOS 15 runner
+        if: github.ref_name == 'experiment/sorani-speech'
+        run: echo 'DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer' >> "$GITHUB_ENV"
 
       - name: Check Xcode and device SDK
         run: |
@@ -169,12 +173,15 @@ jobs:
           retention-days: 7
 
   tokenizer:
-    runs-on: macos-26
+    runs-on: ${{ github.ref_name == 'experiment/sorani-speech' && 'macos-15' || 'macos-26' }}
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Select Xcode 26.3 on the macOS 15 runner
+        if: github.ref_name == 'experiment/sorani-speech'
+        run: echo 'DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer' >> "$GITHUB_ENV"
       - name: Check the pinned NLLB tokenizer
         run: bash tests/nllb/run.sh
 

@@ -47,6 +47,8 @@ jobs:
           from pathlib import Path
           log = Path(os.environ["RUNNER_TEMP"]) / "qwen-build.log"
           if log.is_file():
-              for line in [line for line in log.read_text(errors="replace").splitlines() if "error:" in line.lower()][:8]:
+              hints = ("error:", "undefined reference", "cannot find", "unable to find", "ld.lld:")
+              for line in [line for line in log.read_text(errors="replace").splitlines()
+                           if any(hint in line.lower() for hint in hints)][:10]:
                   print("::error::" + line[:700].replace("%", "%25"))
           PY

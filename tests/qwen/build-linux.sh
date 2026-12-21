@@ -29,6 +29,6 @@ MODULE
 cc -std=c17 -O2 -Werror -I headers -c "$qwen/VTMQwen.c" -o qwen.o
 swiftc -O -swift-version 5 -parse-as-library -I "$work/bridge" \
   "$qwen/QwenTranslation.swift" "$root/tests/qwen/TranslationQuality.swift" "$work/qwen.o" \
-  -L "$runtime" -llama -lggml -lggml-base -lstdc++ \
+  -L "$runtime" -lllama -lggml -lggml-base -lstdc++ \
   -Xlinker -rpath -Xlinker "$runtime" -o "$runtime/qwen-quality"
 "$runtime/qwen-quality"

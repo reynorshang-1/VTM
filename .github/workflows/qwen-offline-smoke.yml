@@ -1,0 +1,44 @@
+name: Qwen Sorani local translation
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [experiment/qwen-sorani]
+    paths:
+      - '.github/workflows/qwen-offline-smoke.yml'
+      - 'tests/qwen/**'
+      - 'scripts/prepare-llama-framework.sh'
+      - 'VTM/Services/Qwen/VTMQwen.*'
+      - 'VTM/Services/Qwen/QwenTranslation.swift'
+
+permissions:
+  contents: read
+
+jobs:
+  inference:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare pinned llama.cpp framework
+        run: bash scripts/prepare-llama-framework.sh "$RUNNER_TEMP/qwen" macos-arm64_x86_64
+      - name: Run four directions in a network-denied process
+        shell: bash
+        run: |
+          set -o pipefail
+          bash tests/qwen/run.sh "$RUNNER_TEMP/qwen" 2>&1 | tee "$RUNNER_TEMP/qwen-smoke.log"
+      - name: Report the failure
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          log = Path(os.environ["RUNNER_TEMP"]) / "qwen-smoke.log"
+          if log.is_file():
+              lines = log.read_text(errors="replace").splitlines()
+              problems = [line.strip() for line in lines if "error" in line.lower()]
+              for line in (problems or lines[-5:])[:8]:
+                  print("::error::" + line[:700].replace("%", "%25"))
+          PY

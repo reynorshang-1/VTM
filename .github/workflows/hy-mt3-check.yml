@@ -1,0 +1,49 @@
+name: Check Hy-MT3 for Sorani translation
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [experiment/sorani-speech]
+    paths:
+      - '.github/workflows/hy-mt3-check.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Check the public Tencent model metadata
+        run: |
+          python3 - <<'PY'
+          import json
+          import urllib.error
+          from urllib.request import urlopen
+
+          def read(url):
+              with urlopen(url, timeout=25) as response:
+                  return response.read()
+
+          def notice(text):
+              print("::notice::" + text.replace("%", "%25").replace("\n", "%0A"))
+
+          base = "https://huggingface.co"
+          metadata = json.loads(read(f"{base}/api/models/tencent/Hy-MT3-1.8B-GGUF?blobs=true"))
+          name = "Hy-MT3-1.8B-Q4_K_M.gguf"
+          model = next(file for file in metadata["siblings"] if file["rfilename"] == name)
+          assert not metadata["gated"] and metadata["cardData"]["license"] == "apache-2.0"
+          notice(f"Q4 file at revision {metadata['sha']}, {model['size']} bytes, SHA-256 {model['lfs']['sha256']}")
+          original = f"{base}/tencent/Hy-MT3-1.8B/resolve/main"
+          config = json.loads(read(f"{original}/config.json"))
+          notice(f"Model architecture: {config.get('model_type')}, {config.get('architectures')}")
+          try:
+              template = read(f"{original}/chat_template.jinja").decode()
+          except urllib.error.HTTPError as error:
+              if error.code != 404:
+                  raise
+              tokenizer = json.loads(read(f"{original}/tokenizer_config.json"))
+              template = tokenizer["chat_template"]
+          notice(f"Official chat template: {template}")
+          PY

@@ -35,11 +35,21 @@ Qwen 处理文字。索拉尼语录音仍需安装 BuzzASR Core ML 识别模型�
 - `VTM/Translator.swift` 仅在显式开启试译并匹配四个目标方向时分流到 Qwen。`QwenModelView.swift` 提供导入与开关。
 - GitHub Actions 使用 macOS 构建 arm64 Release，并校验 IPA 内的 llama.cpp。单独的 Qwen 工作流在禁止网络的进程里运行固定权重的四向样本。
 
-## 试验版构建记录
+## 中索双向试译修订
+
+应用把翻译任务和原文放在同一条用户消息中，使用目标语言说明和简短示例。中文原文出现已识别的相对时间词时，提示词提供时间词表。含时间的完整示例曾将实际输入的「九点」替换成示例里的「八点」，所以这类输入采用词表。中文译文在本机转成简体。
+
+Qwen 解码显式识别 ChatML 结束标记，短句采用较小的生成上限。短句被扩写成段落时，应用拒绝采用该输出。识别区和译文区显示本句的语种，译文区还显示实际出结果的引擎，对话模式可以继续切换下一轮方向。
+
+使用原来的 Qwen Q4 权重和应用的推理代码，在禁网 Runner 上验证了中索双向的五条样本。「你好」「你好呀」均译为「سڵاو」。「سڵاو」译为「你好」，「ئەمڕۆ ناچمە نەخۆشخانە.」译为「今天不去医院」。「明天上午九点见」保留了明天、上午、九点和见面。两条涉及阿拉伯语的样本未通过。测试直接调用 Qwen，iPhone 的运行质量和延迟仍需验证。 [Qwen 离线复测](https://github.com/reynorshang-1/VTM/actions/runs/50783343588)
+
+提交 `ba21e21` 在 Xcode 26.6 下通过 iPhone arm64 Release 编译和未签名 IPA 校验。IPA 为 98,999,077 字节，SHA-256 为 `57358afc5121fc5cb0e459b9c7730a21a6b2cae311e33f571651e01ba1c7a65c`。 [构建记录](https://github.com/reynorshang-1/VTM/actions/runs/50783343650) · [新版 IPA](https://github.com/reynorshang-1/VTM/actions/runs/50783343650/artifacts/17431185160)
+
+## 初版构建记录
 
 提交 `083d572` 在 Xcode 26.6 下通过 arm64 Release 编译和打包校验。IPA 为 98,928,738 字节，SHA-256 为 `ee92cca0b07e9e67b2d046e2e3d5beea59abe49d041826601a3621eb786ca32d`。NLLB 分词回归测试通过。手机端的延迟和飞行模式下的语音流程需要用侧载设备验证。 [构建记录](https://github.com/reynorshang-1/VTM/actions/runs/50746805047) · [未签名 IPA](https://github.com/reynorshang-1/VTM/actions/runs/50746805047/artifacts/17415591230)
 
-## 四向推理结果
+## 初版四向推理结果
 
 macOS Runner 下载并校验了指定 GGUF，模型在禁网进程中用约 31 秒加载。八个用例中四个未通过基础检查。返回文本的用例耗时约 79 至 260 秒，部分译文仍有明显错误。这些时间来自该 Runner。
 

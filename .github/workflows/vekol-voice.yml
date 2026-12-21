@@ -1,0 +1,30 @@
+name: Verify the local Sorani voice
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [experiment/sorani-speech]
+    paths:
+      - '.github/workflows/vekol-voice.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Read the voice model manifest
+        run: |
+          python3 - <<'PY'
+          import json
+          from urllib.request import urlopen
+          url = "https://huggingface.co/api/models/RevgeAI/vekol-tts-ckb-edge?blobs=true"
+          with urlopen(url, timeout=25) as response:
+              model = json.load(response)
+          voice = next(file for file in model["siblings"] if file["rfilename"] == "model.onnx")
+          card = model["cardData"]
+          assert not model["gated"] and card["license"] == "cc-by-nc-4.0" and "ckb" in card["language"]
+          print(f"::notice::Vekol revision {model['sha']}, {voice['size']} bytes, SHA-256 {voice['lfs']['sha256']}")
+          PY

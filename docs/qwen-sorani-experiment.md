@@ -37,4 +37,23 @@ Qwen 处理文字。索拉尼语录音仍需安装 BuzzASR Core ML 识别模型�
 
 ## 试验版构建记录
 
-提交 `af137da` 在 Xcode 26.6 下通过 arm64 Release 编译和打包校验。IPA 为 98,926,358 字节，SHA-256 为 `4752bb0e4bc4375acb2982c85c59fff707b378e5365687cbdf9d501045a8ea99`。NLLB 分词回归测试通过。手机端的延迟和飞行模式下的语音流程需要用侧载设备验证。 [构建记录](https://github.com/reynorshang-1/VTM/actions/runs/50744955251) · [未签名 IPA](https://github.com/reynorshang-1/VTM/actions/runs/50744955251/artifacts/17413978023)
+提交 `083d572` 在 Xcode 26.6 下通过 arm64 Release 编译和打包校验。IPA 为 98,928,738 字节，SHA-256 为 `ee92cca0b07e9e67b2d046e2e3d5beea59abe49d041826601a3621eb786ca32d`。NLLB 分词回归测试通过。手机端的延迟和飞行模式下的语音流程需要用侧载设备验证。 [构建记录](https://github.com/reynorshang-1/VTM/actions/runs/50746805047) · [未签名 IPA](https://github.com/reynorshang-1/VTM/actions/runs/50746805047/artifacts/17415591230)
+
+## 四向推理结果
+
+macOS Runner 下载并校验了指定 GGUF，模型在禁网进程中用约 31 秒加载。八个用例中四个未通过基础检查。返回文本的用例耗时约 79 至 260 秒，部分译文仍有明显错误。这些时间来自该 Runner。
+
+| 方向 | 两个用例的结果 |
+| --- | --- |
+| 索拉尼语 → 中文 | 两例均未生成符合目标语言检查的译文 |
+| 索拉尼语 → 阿拉伯语 | 一例原样复述，另一例输出仍是索拉尼语 |
+| 中文 → 索拉尼语 | 问候语未通过检查。医院句子的译文漏掉了今天不去和上午 9 点 |
+| 阿拉伯语 → 索拉尼语 | 问候语产生索拉尼文。订房句子只保留了需要一间房，丢掉拒绝订两间房的语义 |
+
+这版 Qwen 适合留作实验，日常路由默认使用 NLLB。四向准确率的下一项候选是 SeamlessM4T 的文本翻译链路。 [Qwen 离线测试](https://github.com/reynorshang-1/VTM/actions/runs/50744228865) · [NLLB 对照](https://github.com/reynorshang-1/VTM/actions/runs/50732647169)
+
+## 接入 SeamlessM4T 的文本路径
+
+用同一批输入测试官方文本翻译模型，映射 VTM 的 `zh`、`ckb`、`ar` 到 `cmn`、`ckb`、`arb`。比较实际译文后，再验证文本编码器、带缓存的解码器和分词器能否转换为 iOS 上可用的模型，并在手机上实测内存和首句延迟。
+
+将通过检验的文本后端接入 `Translator.translateAsync` 的索拉尼语分支。VTM 负责把语音识别的转写交给翻译后端，再按目标语言调用本地朗读。

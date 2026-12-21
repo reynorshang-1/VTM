@@ -34,6 +34,7 @@ struct TranslationView: View {
     @State private var recognitionTime: Duration?
     @State private var sourceTextLanguage = "zh"
     @State private var translatedTextLanguage = "en"
+    @State private var translationEngine: String?
 
     private var fixedSource: Bool {
         Translator.usesExplicitSource(translator.sourceLanguage, translator.targetLanguage)
@@ -424,6 +425,9 @@ struct TranslationView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Label(L10n: "识别结果", systemImage: "ear")
+                if !sourceText.isEmpty {
+                    Text(L10n: Translator.displayName(for: sourceTextLanguage))
+                }
                 Spacer()
                 if let elapsed = recognitionTime {
                     let parts = elapsed.components
@@ -481,17 +485,19 @@ struct TranslationView: View {
 
     private var translatedTextSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label(L10n: "翻译结果", systemImage: "text.bubble")
-                .font(.caption)
-                .foregroundColor(.secondary)
-                .padding(.horizontal, 4)
-
-            if !translatedText.isEmpty, translator.usedNLLBFallback {
-                Text(L10n: "本句由 NLLB 翻译")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 4)
+            HStack {
+                Label(L10n: "翻译结果", systemImage: "text.bubble")
+                if !translatedText.isEmpty {
+                    Text(L10n: Translator.displayName(for: translatedTextLanguage))
+                    Spacer()
+                    if let translationEngine {
+                        Text(L10n: translationEngine)
+                    }
+                }
             }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 4)
 
             ZStack {
                 ScrollView {
@@ -861,14 +867,15 @@ struct TranslationView: View {
     private func translateAndPresent(_ text: String, source: String, target: String, turn: Bool) async {
         do {
             let result = try await translator.translateAsync(text: text, source: source, target: target)
-            translatedText = result
+            translatedText = result.text
             translatedTextLanguage = target
-            if !result.isEmpty {
+            translationEngine = result.engine
+            if !result.text.isEmpty {
                 TranslationHistoryManager.shared.addRecord(
-                    sourceText: text, translatedText: result,
+                    sourceText: text, translatedText: result.text,
                     sourceLanguage: source, targetLanguage: target
                 )
-                if autoPlay { speakTranslation(result, language: target) }
+                if autoPlay { speakTranslation(result.text, language: target) }
                 if turn { translator.setLanguages(source: target, target: source) }
             }
         } catch {

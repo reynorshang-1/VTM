@@ -6,6 +6,7 @@ nonisolated enum QwenTranslationError: LocalizedError {
     case inputTooLong
     case outputTooLong
     case invalidTranslation
+    case expandedShortInput
     case inferenceFailed
 
     var errorDescription: String? {
@@ -15,6 +16,7 @@ nonisolated enum QwenTranslationError: LocalizedError {
         case .inputTooLong: return "Qwen 输入过长，请分段翻译。"
         case .outputTooLong: return "Qwen 达到生成上限，未完成译文。"
         case .invalidTranslation: return "Qwen 未生成符合目标语言的译文。可以在模型管理中切回 NLLB。"
+        case .expandedShortInput: return "Qwen 把短句扩写成了长段落，未采用这段译文。"
         case .inferenceFailed: return "Qwen 本地推理失败。可以在模型管理中切回 NLLB。"
         }
     }
@@ -51,10 +53,19 @@ nonisolated struct QwenTranslationPair {
             "<|im_start|>user\n\(input)\n<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
     }
 
-    func accepts(_ result: String) -> Bool {
+    func validate(_ result: String, translating sourceText: String) throws {
         let script = target == "zh" ? #"\p{Han}"# : #"\p{Arabic}"#
-        return !result.isEmpty && !result.contains("<think>") && !result.contains("</think>")
-            && result.range(of: script, options: .regularExpression) != nil
+        guard result != sourceText, !result.contains("<think>"), !result.contains("</think>"),
+              result.range(of: script, options: .regularExpression) != nil else {
+            throw QwenTranslationError.invalidTranslation
+        }
+
+        // Reject paragraph-length output from a very short conversation turn.
+        let inputLength = sourceText.unicodeScalars.lazy.filter { CharacterSet.alphanumerics.contains($0) }.prefix(9).count
+        if inputLength <= 8 {
+            let outputLength = result.unicodeScalars.lazy.filter { CharacterSet.alphanumerics.contains($0) }.prefix(65).count
+            if outputLength > 64 { throw QwenTranslationError.expandedShortInput }
+        }
     }
 }
 
@@ -89,7 +100,7 @@ nonisolated final class QwenLocalSession {
         guard count > 0, count < bytes.count else { throw QwenTranslationError.inferenceFailed }
         let result = String(decoding: bytes.prefix(Int(count)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard result != text, pair.accepts(result) else { throw QwenTranslationError.invalidTranslation }
+        try pair.validate(result, translating: text)
         return result
     }
 }

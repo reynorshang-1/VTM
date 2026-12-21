@@ -2,6 +2,11 @@ import Combine
 import Foundation
 import SwiftUI
 
+struct TranslationResult {
+    let text: String
+    let engine: String?
+}
+
 @MainActor
 final class Translator: ObservableObject {
     @Published private(set) var sourceLanguage = "zh"
@@ -11,7 +16,6 @@ final class Translator: ObservableObject {
     @Published private(set) var isMLKitDownloading = false
     @Published private(set) var setupError: String?
     @Published private(set) var usesQwen = UserDefaults.standard.bool(forKey: "useQwenSorani")
-    @Published private(set) var usedNLLBFallback = false
 
     private let router = TranslationRouter()
     private let qwen = QwenTranslator()
@@ -106,32 +110,30 @@ final class Translator: ObservableObject {
         usesQwen && QwenTranslationPair(source: sourceLanguage, target: targetLanguage) != nil
     }
 
-    func translateAsync(text: String, source: String, target: String) async throws -> String {
+    func translateAsync(text: String, source: String, target: String) async throws -> TranslationResult {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
+        guard !trimmed.isEmpty else { return TranslationResult(text: "", engine: nil) }
         guard !isTranslating else { throw TranslatorError.busy }
-        usedNLLBFallback = false
         let source = Self.shortCode(source)
         let target = Self.shortCode(target)
-        if source == target { return trimmed }
+        if source == target { return TranslationResult(text: trimmed, engine: nil) }
 
         isTranslating = true
         defer { isTranslating = false }
 
-        var fallingBackToNLLB = false
         if usesQwen, let pair = QwenTranslationPair(source: source, target: target) {
             do {
                 guard QwenModel.isInstalled else { throw QwenModel.Failure.notInstalled }
                 unloadNLLB()
                 NotificationCenter.default.post(name: Notification.Name("NLLBWillLoad"), object: nil)
-                return try await qwen.translate(trimmed, pair: pair)
+                let translation = try await qwen.translate(trimmed, pair: pair)
+                return TranslationResult(text: translation, engine: "Qwen · 试译")
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
                 guard isNLLBDownloaded else {
                     throw TranslatorError.fallbackUnavailable(error.localizedDescription)
                 }
-                fallingBackToNLLB = true
             }
         }
 
@@ -141,8 +143,7 @@ final class Translator: ObservableObject {
             try await loadNLLB(nllb)
         }
         let translation = try await engine.translateAsync(text: trimmed, sourceLang: source, targetLang: target)
-        usedNLLBFallback = fallingBackToNLLB
-        return translation
+        return TranslationResult(text: translation, engine: engine.engineName)
     }
 
     private func loadNLLB(_ engine: NLLBTranslator) async throws {

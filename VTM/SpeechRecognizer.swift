@@ -20,15 +20,16 @@ class SpeechRecognizer: ObservableObject {
     @Published var transcribedText: String = ""
     @Published var isRecording: Bool = false
     @Published var errorMessage: String?
-    @Published var isModelLoaded: Bool = false
+    @Published private(set) var isModelLoaded = false
+    @Published private(set) var isLoadingModel = false
+    @Published private(set) var isTranscribing = false
 
     private var whisperContext: WhisperContext?
     private var audioRecorder: AVAudioRecorder?
     private var recordingURL: URL?
     private var recordingStartTime: Date?
 
-    /// 标记正在加载模型，防止此期间内存警告误卸载
-    private var isLoadingModels = false
+    private var whisperLoad: Task<Void, Never>?
 
     /// 最短有效录音时长（秒），低于此值视为误触
     static let minRecordingDuration: TimeInterval = 0.5
@@ -66,8 +67,7 @@ class SpeechRecognizer: ObservableObject {
 
     /// 当前录音临时文件路径
     private var recordingFile: URL {
-        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("vtm_recording.wav")
+        URL.temporaryDirectory.appending(path: "vtm_recording.wav")
     }
 
     // MARK: - Lifecycle
@@ -91,296 +91,189 @@ class SpeechRecognizer: ObservableObject {
 
     // MARK: - Memory Management
 
-    /// 释放 Whisper 模型内存（~466MB），供 NLLB 或系统使用
+    func isReady(for language: String) -> Bool {
+        language == "ckb" ? SoraniModel.isInstalled : isModelLoaded
+    }
+
     func unload() {
-        guard !isLoadingModels else {
-            VTMLog.memory("🟡 正在加载 Whisper 模型，跳过卸载")
-            return
-        }
-        VTMLog.memory("🟡 Whisper 主动卸载，释放 ~466MB 内存")
+        whisperLoad?.cancel()
         whisperContext = nil
         isModelLoaded = false
     }
 
     @objc private func handleMemoryWarning() {
-        // 模型加载中 → 不卸载（避免竞态：上下文已创建但 isModelLoaded 未设）
-        guard !isLoadingModels else {
-            VTMLog.memory("🟡 收到内存警告但正在加载模型，跳过卸载")
-            return
-        }
-        VTMLog.memory("🟡 收到内存警告，卸载 Whisper 模型释放内存")
-        whisperContext = nil
-        isModelLoaded = false
+        unload()
     }
 
     @objc private func handleNLLBWillLoad() {
-        VTMLog.memory("📢 收到 NLLBWillLoad 通知 → 卸载 Whisper 释放内存")
         unload()
     }
 
     // MARK: - Model Loading
 
-    /// 加载已下载的 Whisper 模型
     func loadModel(path: String) async {
-        // ⚠️ 防止并发加载：两个 onReceive 可能同时触发 → 双倍内存 + 竞态条件 → OOM
-        guard !isLoadingModels else {
-            VTMLog.model("⏳ 模型已在加载中，跳过重复请求")
+        guard !isModelLoaded, !isRecording, !isTranscribing else { return }
+        if let pending = whisperLoad {
+            await pending.value
             return
         }
-
-        var loadSucceeded = false
-        isLoadingModels = true
-        defer {
-            // 失败路径：加载中途抛异常 → 复位 isLoadingModels
-            if !loadSucceeded {
-                Task { @MainActor in
-                    self.isLoadingModels = false
+        NotificationCenter.default.post(name: Notification.Name("WhisperWillLoad"), object: nil)
+        isLoadingModel = true
+        let task = Task { @MainActor in
+            defer {
+                whisperLoad = nil
+                isLoadingModel = false
+            }
+            do {
+                let context = try await Task.detached(priority: .userInitiated) {
+                    try WhisperContext.createContext(path: path)
+                }.value
+                try Task.checkCancellation()
+                whisperContext = context
+                isModelLoaded = true
+                errorMessage = nil
+            } catch {
+                if !Task.isCancelled {
+                    errorMessage = "Whisper 模型加载失败：\(error.localizedDescription)"
                 }
             }
         }
-        do {
-            // ⚠️ WhisperContext.createContext 是同步 C++ 调用（加载 466MB 模型，耗时 ~10s）
-            // 必须在后台线程执行，否则阻塞主线程 → iOS Watchdog 杀进程 → 用户看到闪退
-            whisperContext = try await withCheckedThrowingContinuation { cont in
-                DispatchQueue.global(qos: .userInitiated).async {
-                    do {
-                        let ctx = try WhisperContext.createContext(path: path)
-                        cont.resume(returning: ctx)
-                    } catch {
-                        cont.resume(throwing: error)
-                    }
-                }
-            }
-            loadSucceeded = true  // 标记成功：defer 不再复位
-            await MainActor.run {
-                // 双重检查：确认上下文未被内存警告中途清除
-                if whisperContext != nil {
-                    isModelLoaded = true
-                    errorMessage = nil
-                    VTMLog.model("✅ Whisper 模型已加载: \(path)")
-                } else {
-                    VTMLog.error("⚠️ Whisper 上下文在加载后已被清除，需重新加载", category: "Model")
-                }
-                // 关键：isLoadingModels 在 isModelLoaded 设置后才关闭
-                // 防止内存警告在 isModelLoaded=true 前卸载模型
-                isLoadingModels = false
-            }
-        } catch {
-            await MainActor.run {
-                isModelLoaded = false
-                errorMessage = "模型加载失败: \(error.localizedDescription)"
-                VTMLog.error("Whisper 模型加载失败: \(error)", category: "Model")
-                isLoadingModels = false
-            }
-        }
+        whisperLoad = task
+        await task.value
     }
 
-    /// 自动查找并加载第一个已下载的模型
     func loadDefaultModel() async {
-        let downloaded = WhisperModel.downloadedModels()
-        if let model = downloaded.first {
-            await loadModel(path: model.fileURL.path)
-        } else {
-            await MainActor.run {
-                isModelLoaded = false
-                errorMessage = "未找到已下载的模型，请先下载模型"
-            }
-        }
+        guard let model = WhisperModel.downloadedModels().first else { return }
+        await loadModel(path: model.fileURL.path)
     }
 
     // MARK: - Recording
 
-    /// 开始录音
-    /// - Parameter language: 源语言代码（如 "zh"、"en"），用于 Whisper 标点符号引导
     func startRecording(language: String? = nil) throws {
-        CrashDiagnostics.log("SR.startRecording: ENTERED")
-        CrashDiagnostics.logMemory(tag: "sr.startRecording.enter")
-        CrashDiagnostics.log("SR.startRecording: guard isModelLoaded")
-        guard isModelLoaded else {
-            CrashDiagnostics.log("SR.startRecording: FAIL - model not loaded")
-            throw NSError(domain: "SpeechRecognizer", code: 1,
-                          userInfo: [NSLocalizedDescriptionKey: "模型未加载，无法录音"])
+        guard !isRecording, !isTranscribing else { return }
+        guard isReady(for: language ?? "auto") else {
+            let instruction = language == "ckb" ? "请先导入 BuzzASR 模型。" : "请先下载并加载 Whisper 模型。"
+            throw NSError(domain: "VTM.Audio", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: instruction])
         }
-
-        // 存储语言提示，转录时使用
-        self.transcriptionLanguage = language
-
-        CrashDiagnostics.log("SR.startRecording: AVAudioSession.sharedInstance()")
         let session = AVAudioSession.sharedInstance()
-
-        CrashDiagnostics.log("SR.startRecording: setCategory(.playAndRecord)")
         try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
-
-        CrashDiagnostics.log("SR.startRecording: setActive(true)")
-        CrashDiagnostics.logMemory(tag: "sr.preactivateAudio")
         try session.setActive(true)
-        CrashDiagnostics.logMemory(tag: "sr.postactivateAudio")
 
-        CrashDiagnostics.log("SR.startRecording: building settings dict")
-        // WAV 16kHz mono — whisper.cpp 所需格式
+        if language == "ckb" {
+            unload()
+            NotificationCenter.default.post(name: Notification.Name("WhisperWillLoad"), object: nil)
+        }
+        let url = recordingFile
+        try? FileManager.default.removeItem(at: url)
         let settings: [String: Any] = [
             AVFormatIDKey: Int(kAudioFormatLinearPCM),
-            AVSampleRateKey: 16000.0,
+            AVSampleRateKey: 16_000.0,
             AVNumberOfChannelsKey: 1,
-            AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue
+            AVLinearPCMBitDepthKey: 16,
         ]
-
-        CrashDiagnostics.log("SR.startRecording: recordingURL setup")
-        recordingURL = recordingFile
-
-        CrashDiagnostics.log("SR.startRecording: removeItem if exists")
-        // 删除旧录音文件
-        if FileManager.default.fileExists(atPath: recordingFile.path) {
-            try? FileManager.default.removeItem(at: recordingFile)
+        do {
+            let recorder = try AVAudioRecorder(url: url, settings: settings)
+            guard recorder.record() else {
+                throw NSError(domain: "VTM.Audio", code: 2,
+                              userInfo: [NSLocalizedDescriptionKey: "无法启动麦克风录音。"])
+            }
+            audioRecorder = recorder
+            recordingURL = url
+            transcriptionLanguage = language
+            recordingStartTime = Date()
+            transcribedText = ""
+            errorMessage = nil
+            isRecording = true
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            throw error
         }
-
-        CrashDiagnostics.log("SR.startRecording: AVAudioRecorder init(url:settings:)")
-        CrashDiagnostics.logMemory(tag: "sr.beforeRecorderInit")
-        let recorder = try AVAudioRecorder(url: recordingFile, settings: settings)
-        CrashDiagnostics.logMemory(tag: "sr.afterRecorderInit")
-
-        CrashDiagnostics.log("SR.startRecording: recorder.record()")
-        guard recorder.record() else {
-            CrashDiagnostics.log("SR.startRecording: FAIL - record() returned false")
-            throw NSError(domain: "SpeechRecognizer", code: 2,
-                          userInfo: [NSLocalizedDescriptionKey: "启动录音失败"])
-        }
-        self.audioRecorder = recorder
-
-        CrashDiagnostics.log("SR.startRecording: recordingStartTime = Date()")
-        recordingStartTime = Date()
-
-        CrashDiagnostics.log("SR.startRecording: DispatchQueue.main.async")
-        DispatchQueue.main.async {
-            CrashDiagnostics.log("SR.startRecording: isRecording = true (in async)")
-            self.isRecording = true
-            self.transcribedText = ""
-            self.errorMessage = nil
-        }
-
-        CrashDiagnostics.log("SR.startRecording: SUCCESS ✓")
     }
 
-    /// 停止录音并等待转录完成（async）
-    /// - Returns: 转录后的文本（空字符串表示无有效语音）
+    func cancelRecording() {
+        guard isRecording else { return }
+        finishRecording()
+    }
+
     func stopRecording() async -> String {
+        guard isRecording, let url = recordingURL else { return "" }
         audioRecorder?.stop()
         audioRecorder = nil
-
+        isRecording = false
+        isTranscribing = true
+        defer {
+            finishRecording()
+            isTranscribing = false
+        }
         let duration = recordingStartTime.map { Date().timeIntervalSince($0) } ?? 0
-        recordingStartTime = nil
+        guard duration >= Self.minRecordingDuration else { return "" }
 
-        await MainActor.run {
-            self.isRecording = false
-        }
-
-        // 录音太短 → 直接跳过，不浪费 whisper 推理
-        if duration < Self.minRecordingDuration {
-            await MainActor.run {
-                self.transcribedText = ""
-            }
-            print("⏱️ 录音时长 \(String(format: "%.2f", duration))s < \(String(format: "%.1f", Self.minRecordingDuration))s，跳过转写")
-            return ""
-        }
-
-        guard let url = recordingURL else { return "" }
-
-        // 等待转录完成
-        await transcribe(url: url, duration: duration)
-
-        // 切换音频会话为播放模式（TTS 需要）
-        do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default)
-            try session.setActive(true)
-            print("🔊 音频会话切换为播放模式")
-        } catch {
-            print("⚠️ 音频会话切换失败: \(error)")
-        }
-
-        return transcribedText
-    }
-
-    // MARK: - Transcription
-
-    private func transcribe(url: URL, duration: TimeInterval) async {
-        guard let context = whisperContext else {
-            await MainActor.run {
-                errorMessage = "模型未加载，无法转写"
-            }
-            return
-        }
-
+        let language = transcriptionLanguage
         do {
             let samples = try decodeWaveFile(url)
-
-            // 🔇 静音检测 — 根据录音时长采用不同阈值
-            // 短录音（< 0.8s）容易误触（关门声等），使用更严格的 RMS 阈值
-            let rmsThreshold: Float = duration < Self.shortRecordingThreshold
-                ? Self.shortSilenceRMS  // 0.015 → 更严格
-                : Self.normalSilenceRMS  // 0.008 → 正常
-
+            guard !samples.isEmpty else { return "" }
+            let threshold = duration < Self.shortRecordingThreshold ? Self.shortSilenceRMS : Self.normalSilenceRMS
             let rms = sqrt(samples.reduce(0) { $0 + $1 * $1 } / Float(samples.count))
-            if rms < rmsThreshold {
-                await MainActor.run {
-                    self.transcribedText = ""
-                    print("🔇 检测到静音/噪音 (时长=\(String(format: "%.2f", duration))s, RMS=\(String(format: "%.5f", rms)), 阈值=\(rmsThreshold))，跳过转写")
+            guard rms >= threshold else { return "" }
+
+            let text: String
+            if language == "ckb" {
+                // Wait for a previously cancelled C++ model load to release before loading Core ML.
+                if let pending = whisperLoad { await pending.value }
+                text = try await SoraniRecognizer.transcribe(samples: samples, directory: SoraniModel.directory)
+            } else {
+                guard let context = whisperContext else {
+                    errorMessage = "Whisper 模型已卸载，请重新录音。"
+                    return ""
                 }
-                return
+                await context.fullTranscribe(samples: samples, language: language, skipPrompt: duration < 2)
+                text = await context.getTranscription()
             }
 
-            let lang = transcriptionLanguage
-            // 🩹 短录音（< 2s）跳过 initial_prompt：内容太少时 Whisper 会"续写"prompt 文本
-            // 导致 "你好" 变成 "你好，请问今天天气怎么样？..."
-            let skipPrompt = duration < 2.0
-            await context.fullTranscribe(samples: samples, language: lang, skipPrompt: skipPrompt)
-            let text = await context.getTranscription()
-
-            await MainActor.run {
-                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-
-                // 过滤 whisper 的空白音频标记和无效输出
-                if trimmed.isEmpty
-                    || trimmed == "[BLANK_AUDIO]"
-                    || trimmed.hasPrefix("[BLANK_AUDIO]")
-                    || trimmed.range(of: #"^\[.*\]$"#, options: .regularExpression) != nil {
-                    self.transcribedText = ""
-                    print("🎙️ 识别结果为空/空白标记，已过滤")
-                } else if trimmed.count < Self.minTranscriptionLength {
-                    // 转录结果太短（如关门声被幻觉成单个字母） → 视为噪音
-                    self.transcribedText = ""
-                    print("🎙️ 识别结果过短 (\"\(trimmed)\", \(trimmed.count)字 < \(Self.minTranscriptionLength))，视为噪音过滤")
-                } else if Self.hallucinationPatterns.contains(where: { trimmed.contains($0) }) {
-                    // 转录结果包含已知幻觉模式 → 丢弃
-                    let matched = Self.hallucinationPatterns.first(where: { trimmed.contains($0) }) ?? ""
-                    self.transcribedText = ""
-                    print("🎙️ 识别结果含幻觉模式 \"\(matched)\"，已过滤: \"\(trimmed)\"")
-                } else {
-                    self.transcribedText = trimmed
-                    print("🎙️ 识别结果: \(self.transcribedText)")
-                }
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !trimmed.hasPrefix("[BLANK_AUDIO]"),
+                  trimmed.range(of: #"^\[.*\]$"#, options: .regularExpression) == nil else { return "" }
+            if language != "ckb" {
+                guard trimmed.count >= Self.minTranscriptionLength,
+                      !Self.hallucinationPatterns.contains(where: { trimmed.contains($0) }) else { return "" }
             }
+            transcribedText = trimmed
+            return trimmed
         } catch {
-            await MainActor.run {
-                errorMessage = "转写失败: \(error.localizedDescription)"
-                print("❌ 转写失败: \(error)")
-            }
+            errorMessage = "转写失败：\(error.localizedDescription)"
+            return ""
         }
+    }
+
+    private func finishRecording() {
+        audioRecorder?.stop()
+        audioRecorder = nil
+        if let url = recordingURL {
+            try? FileManager.default.removeItem(at: url)
+        }
+        recordingURL = nil
+        recordingStartTime = nil
+        transcriptionLanguage = nil
+        isRecording = false
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 }
 
-// MARK: - WAV 解码工具
-
-/// 将 16kHz mono WAV 文件解码为 Float 采样数组（whisper.cpp 所需格式）
-fileprivate func decodeWaveFile(_ url: URL) throws -> [Float] {
-    let data = try Data(contentsOf: url)
-    let floats = stride(from: 44, to: data.count, by: 2).map {
-        return data[$0..<$0 + 2].withUnsafeBytes {
-            let short = Int16(littleEndian: $0.load(as: Int16.self))
-            return max(-1.0, min(Float(short) / 32767.0, 1.0))
-        }
+// Read the recording through Core Audio so extra WAV chunks are handled.
+private func decodeWaveFile(_ url: URL) throws -> [Float] {
+    let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
+    let format = file.processingFormat
+    guard format.channelCount == 1, format.sampleRate == 16_000,
+          let frameCount = AVAudioFrameCount(exactly: file.length), frameCount > 0,
+          let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount) else {
+        throw NSError(domain: "VTM.Audio", code: 3,
+                      userInfo: [NSLocalizedDescriptionKey: "录音不是有效的 16 kHz 单声道 PCM。"])
     }
-    return floats
+    try file.read(into: buffer)
+    guard let data = buffer.floatChannelData?[0] else { return [] }
+    return Array(UnsafeBufferPointer(start: data, count: Int(buffer.frameLength)))
 }
 
 // MARK: - WhisperContext (内嵌 Actor)
@@ -509,6 +402,6 @@ actor WhisperContext {
     }
 }
 
-private func cpuCount() -> Int {
+nonisolated private func cpuCount() -> Int {
     ProcessInfo.processInfo.processorCount
 }

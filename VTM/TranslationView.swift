@@ -30,8 +30,17 @@ struct TranslationView: View {
     /// 对话模式：双人交替翻译
     @AppStorage("conversationMode") private var conversationMode = false
 
-    /// 对话模式当前翻译方向（A→B 或 B→A）
-    @State private var conversationDirectionIsAToB = true
+    @State private var recordedPair: (source: String, target: String, detect: Bool)?
+    @State private var sourceTextLanguage = "zh"
+    @State private var translatedTextLanguage = "en"
+
+    private var fixedSource: Bool {
+        Translator.usesExplicitSource(translator.sourceLanguage, translator.targetLanguage)
+    }
+    private var usesSoraniASR: Bool { translator.sourceLanguage == "ckb" }
+    private var canRecord: Bool {
+        usesSoraniASR ? SoraniModel.isInstalled : !WhisperModel.downloadedModels().isEmpty
+    }
 
     /// 是否正在按住录音 (使用 @State，不用 GestureState)
     @State private var isPressing = false
@@ -57,14 +66,6 @@ struct TranslationView: View {
     @State private var dragTranslation: CGSize = .zero
     @State private var isCancelZone = false
 
-    /// 模型加载倒计时
-    @State private var modelLoadingSeconds = 0
-    @State private var isModelLoading = false
-    @State private var modelLoadTimer: Timer?
-
-    /// 正在重新加载 Whisper（NLLB 使用后被卸载了）
-    @State private var isReloadingWhisper = false
-
     var body: some View {
         GeometryReader { geometry in
             ZStack(alignment: .top) {
@@ -82,6 +83,7 @@ struct TranslationView: View {
 
                         // MARK: - 语言标识（可点击切换 + 交换按钮）
                         languageBar
+                            .disabled(isPressing || isTranscribing || translator.isTranslating)
                             .padding(.bottom, 16)
 
                         // 将识别/翻译结果稍微下推
@@ -98,14 +100,16 @@ struct TranslationView: View {
                         Spacer(minLength: 60)
 
                         // MARK: - 录音区域
-                        if speechRecognizer.isModelLoaded {
+                        if isTranscribing || translator.isTranslating {
+                            if translator.isTranslating {
+                                ProgressView("正在翻译…")
+                            }
+                        } else if canRecord {
                             if conversationMode {
                                 conversationButtonArea
                             } else {
                                 recordButtonArea
                             }
-                        } else if isReloadingWhisper || isModelLoading {
-                            whisperLoadingView
                         } else {
                             modelNotLoadedView
                         }
@@ -123,46 +127,14 @@ struct TranslationView: View {
             }
         }
         .onAppear {
-            // 自动恢复：如果内存警告导致 Whisper 被卸载，且模型文件存在 → 重新加载
             recoverWhisperIfNeeded()
-            // 📲 Siri Shortcuts 传入的文本
             readSiriTranslateText()
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("ModelDownloaded"))) { _ in
-            // 下载完成 → 开始加载倒计时
-            isModelLoading = true
-            modelLoadingSeconds = 0
-            modelLoadTimer?.invalidate()
-            modelLoadTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
-                if speechRecognizer.isModelLoaded {
-                    modelLoadTimer?.invalidate()
-                    modelLoadTimer = nil
-                    isModelLoading = false
-                } else {
-                    modelLoadingSeconds += 1
-                }
-            }
+        .onChange(of: translator.sourceLanguage) { _, _ in
+            recoverWhisperIfNeeded()
         }
-        .onChange(of: speechRecognizer.isModelLoaded) { _, loaded in
-            if loaded {
-                modelLoadTimer?.invalidate()
-                modelLoadTimer = nil
-                isModelLoading = false
-            }
-        }
-        .onChange(of: speechRecognizer.transcribedText) { _, newValue in
-            sourceText = newValue
-        }
-        .onChange(of: speechRecognizer.errorMessage) { _, newValue in
-            if let err = newValue {
-                showTopErrorMessage(err)
-            }
-        }
-        .onChange(of: speechRecognizer.isRecording) { _, newValue in
-            if !newValue {
-                // 录音结束 → 进入转写中状态
-                isTranscribing = true
-            }
+        .onChange(of: speechRecognizer.errorMessage) { _, message in
+            if let message { showTopErrorMessage(message) }
         }
         // 行内语言选择器 Sheet
         .sheet(isPresented: $showSourceLanguagePicker) {
@@ -172,7 +144,8 @@ struct TranslationView: View {
                 onSelect: { code in
                     translator.setLanguages(source: code, target: translator.targetLanguage)
                 },
-                isSourcePicker: true
+                isSourcePicker: true,
+                allowsAutomatic: !fixedSource
             )
         }
         .sheet(isPresented: $showTargetLanguagePicker) {
@@ -182,7 +155,8 @@ struct TranslationView: View {
                 onSelect: { code in
                     translator.setLanguages(source: translator.sourceLanguage, target: code)
                 },
-                isSourcePicker: false
+                isSourcePicker: false,
+                allowsAutomatic: false
             )
         }
     }
@@ -250,8 +224,8 @@ struct TranslationView: View {
                 // Whisper 状态
                 engineChip(
                     icon: "waveform.circle.fill",
-                    label: "Whisper",
-                    isReady: speechRecognizer.isModelLoaded,
+                    label: usesSoraniASR ? "BuzzASR" : "Whisper",
+                    isReady: speechRecognizer.isReady(for: translator.sourceLanguage),
                     badge: "必需"
                 )
 
@@ -267,7 +241,7 @@ struct TranslationView: View {
                         engineChip(
                             icon: "sparkles",
                             label: "ML Kit",
-                            isReady: true
+                            isReady: translator.isMLKitReady
                         )
                     }
                 }
@@ -279,28 +253,28 @@ struct TranslationView: View {
                         label: LocalizedStringKey(translator.isUsingMLKit ? "NLLB 后备" : "NLLB-200"),
                         isReady: true,
                         isFallback: translator.isUsingMLKit,
-                        badge: "后备"
+                        badge: translator.isUsingMLKit ? "后备" : "必需"
                     )
                 } else if translator.isNLLBLoading {
                     engineChip(
                         icon: "hourglass",
                         label: "NLLB · 加载中",
                         isReady: false,
-                        badge: "后备"
+                        badge: translator.isUsingMLKit ? "后备" : "必需"
                     )
                 } else if translator.isNLLBDownloaded {
                     engineChip(
                         icon: "tray.full",
                         label: "NLLB · 备用",
                         isReady: false,
-                        badge: "后备"
+                        badge: translator.isUsingMLKit ? "后备" : "必需"
                     )
                 } else {
                     engineChip(
                         icon: "globe.asia.australia.fill",
                         label: "NLLB",
                         isReady: false,
-                        badge: "后备"
+                        badge: translator.isUsingMLKit ? "后备" : "必需"
                     )
                 }
             }
@@ -352,7 +326,7 @@ struct TranslationView: View {
                 showSourceLanguagePicker = true
             } label: {
                 HStack(spacing: 4) {
-                    if autoDetectLanguage {
+                    if autoDetectLanguage && !fixedSource {
                         Text(L10n: "自动")
                             .font(.headline)
                             .foregroundColor(.blue)
@@ -421,11 +395,6 @@ struct TranslationView: View {
                 withAnimation(.easeInOut(duration: 0.25)) {
                     conversationMode.toggle()
                 }
-                if conversationMode {
-                    // 记住进入对话模式前的源语言
-                    UserDefaults.standard.set(translator.sourceLanguage, forKey: "conversationSourceLang")
-                    conversationDirectionIsAToB = true
-                }
             } label: {
                 Image(systemName: conversationMode ? "person.2.fill" : "person.fill")
                     .font(.caption)
@@ -461,7 +430,8 @@ struct TranslationView: View {
                     }
                         .font(.body)
                         .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(maxWidth: .infinity,
+                               alignment: Translator.readsRightToLeft(sourceTextLanguage) && !sourceText.isEmpty ? .trailing : .leading)
                         .animation(.easeInOut, value: sourceText)
                 }
                 .frame(minHeight: 90, maxHeight: 180)
@@ -510,7 +480,8 @@ struct TranslationView: View {
                         }
                             .font(.body)
                             .padding(12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: .infinity,
+                                   alignment: Translator.readsRightToLeft(translatedTextLanguage) && !translatedText.isEmpty ? .trailing : .leading)
 
                         if !translatedText.isEmpty {
                             // 复制按钮 — 加大触控区域 + 背景
@@ -538,8 +509,7 @@ struct TranslationView: View {
 
                             // TTS 播放按钮
                             Button(action: {
-                                let lang = translator.targetLanguage == "zh" ? "zh-CN" : "en-US"
-                                ttsManager.speak(text: translatedText, language: lang)
+                                speakTranslation(translatedText, language: translatedTextLanguage)
                             }) {
                                 Image(systemName: ttsManager.isSpeaking
                                       ? "speaker.wave.2.fill"
@@ -666,9 +636,7 @@ struct TranslationView: View {
                     .onChanged { value in
                         if !isPressing {
                             isPressing = true
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                                startRecording()
-                            }
+                            startRecording()
                         }
                         // Track drag for cancel: if dragged up > 50pt, enter cancel zone
                         dragTranslation = value.translation
@@ -682,13 +650,9 @@ struct TranslationView: View {
                         isCancelZone = false
                         dragTranslation = .zero
                         if wasCancelled {
-                            Task {
-                                await speechRecognizer.stopRecording()
-                                await MainActor.run {
-                                    isTranscribing = false
-                                    sourceText = ""
-                                }
-                            }
+                            speechRecognizer.cancelRecording()
+                            recordedPair = nil
+                            sourceText = ""
                         } else {
                             stopRecordingAndTranslate()
                         }
@@ -712,6 +676,8 @@ struct TranslationView: View {
                                 .foregroundColor(.secondary.opacity(0.5))
                         }
                     }
+                } else if speechRecognizer.isLoadingModel && !usesSoraniASR {
+                    ProgressView("正在加载 Whisper…")
                 } else {
                     Text(L10n: "按住说话")
                         .font(.caption)
@@ -732,7 +698,7 @@ struct TranslationView: View {
                 Text(translator.sourceLanguageDisplay)
                     .font(.subheadline)
                     .foregroundColor(.blue)
-                Image(systemName: conversationDirectionIsAToB ? "arrow.right" : "arrow.left")
+                Image(systemName: "arrow.right")
                     .font(.caption)
                     .foregroundColor(.secondary)
                 Text(translator.targetLanguageDisplay)
@@ -758,11 +724,11 @@ struct TranslationView: View {
                 .foregroundStyle(.orange, .orange.opacity(0.35))
                 .padding(.bottom, 2)
 
-            Text(L10n: "需要下载语音识别模型")
+            Text(usesSoraniASR ? "需要导入索拉尼语识别模型" : "需要下载语音识别模型")
                 .font(.title3)
                 .fontWeight(.semibold)
 
-            Text(L10n: "Whisper 模型 (~466 MB) 用于离线语音识别\n下载后即可开始使用")
+            Text(usesSoraniASR ? "在模型管理中导入 BuzzASR 文件夹。" : "下载 Whisper Small 后可离线识别。")
                 .font(.subheadline)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
@@ -788,36 +754,6 @@ struct TranslationView: View {
         .cornerRadius(16)
     }
 
-    /// Whisper 加载中（含倒计时）
-    private var whisperLoadingView: some View {
-        VStack(spacing: 12) {
-            ProgressView()
-                .scaleEffect(1.3)
-            Text(L10n: "重新加载语音识别模型...")
-                .font(.headline)
-            if isModelLoading && modelLoadingSeconds > 0 {
-                Text(String(format: AppStrings.shared.get("模型加载中... %d 秒"), modelLoadingSeconds))
-                    .font(.title2)
-                    .fontWeight(.bold)
-                    .foregroundColor(.blue)
-                    .contentTransition(.numericText())
-                    .animation(.default, value: modelLoadingSeconds)
-                Text(AppStrings.shared.get("首次加载大约需要 15 秒，请耐心等待"))
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            } else {
-                Text(L10n: "翻译引擎释放内存后正在恢复\n请稍候片刻")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .multilineTextAlignment(.center)
-            }
-        }
-        .padding(24)
-        .frame(maxWidth: .infinity)
-        .background(Color(.systemGray6))
-        .cornerRadius(16)
-    }
-
     // MARK: - Actions
 
     /// 读取 Siri Shortcuts 传入的翻译文本
@@ -839,62 +775,30 @@ struct TranslationView: View {
 
         guard let text = pendingText, !text.isEmpty else { return }
 
-        VTMLog.app("📲 Siri 传入文本: \(text.prefix(50))...")
+        let source = translator.sourceLanguage
+        let target = translator.targetLanguage
         sourceText = text
-
-        // 自动触发翻译
-        translator.translate(text: text) { result in
-            switch result {
-            case .success(let translated):
-                self.translatedText = translated
-                if !translated.isEmpty {
-                    TranslationHistoryManager.shared.addRecord(
-                        sourceText: text,
-                        translatedText: translated,
-                        sourceLanguage: self.translator.sourceLanguage,
-                        targetLanguage: self.translator.targetLanguage
-                    )
-                }
-                if self.autoPlay && !translated.isEmpty {
-                    let lang = self.translator.targetLanguage == "zh" ? "zh-CN" : "en-US"
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                        self.ttsManager.speak(text: translated, language: lang)
-                    }
-                }
-            case .failure(let error):
-                self.showTopErrorMessage("翻译失败: \(error.localizedDescription)")
-            }
-        }
+        sourceTextLanguage = source
+        translatedText = ""
+        Task { await translateAndPresent(text, source: source, target: target, turn: false) }
     }
 
-    /// 自动恢复：如果 Whisper 模型因内存警告被卸载，且模型文件还在磁盘上 → 静默重新加载
     private func recoverWhisperIfNeeded() {
-        guard !speechRecognizer.isModelLoaded else { return }
-        // 检查是否有已下载的模型文件（可以恢复）
-        guard !WhisperModel.downloadedModels().isEmpty else { return }
-        print("🔄 TranslationView.onAppear — Whisper 已卸载但模型文件存在，自动恢复...")
-        Task {
-            await speechRecognizer.loadDefaultModel()
-            print("🔄 Whisper 恢复结果: \(speechRecognizer.isModelLoaded ? "✅ 成功" : "❌ 失败")")
-        }
+        guard !usesSoraniASR, !isPressing, !isTranscribing, !translator.isTranslating else { return }
+        Task { await speechRecognizer.loadDefaultModel() }
     }
 
     private func startRecording() {
-        CrashDiagnostics.log("TV.startRecording: ENTERED")
-        guard !speechRecognizer.isRecording else { return }
-
-        // 🔑 检查麦克风权限
-        let micPermission = AVAudioSession.sharedInstance().recordPermission
-        switch micPermission {
+        guard isPressing, !speechRecognizer.isRecording, !isTranscribing, !translator.isTranslating else { return }
+        switch AVAudioSession.sharedInstance().recordPermission {
         case .undetermined:
-            // 首次请求权限
-            AVAudioSession.sharedInstance().requestRecordPermission { [self] granted in
+            AVAudioSession.sharedInstance().requestRecordPermission { granted in
                 DispatchQueue.main.async {
-                    if granted {
-                        self.startRecording()
-                    } else {
-                        self.showMicDeniedAlert = true
-                        self.isPressing = false
+                    if granted && isPressing {
+                        startRecording()
+                    } else if !granted {
+                        showMicDeniedAlert = true
+                        isPressing = false
                     }
                 }
             }
@@ -906,167 +810,85 @@ struct TranslationView: View {
         case .granted:
             break
         @unknown default:
-            break
-        }
-
-        // 🔑 如果 NLLB 导致 Whisper 被卸载了 → 重新加载
-        CrashDiagnostics.log("TV.startRecording: check isModelLoaded=\(speechRecognizer.isModelLoaded)")
-        CrashDiagnostics.logMemory(tag: "startRecording.afterGuard")
-        if !speechRecognizer.isModelLoaded {
-            CrashDiagnostics.log("TV.startRecording: model NOT loaded, entering reload path")
-            guard !WhisperModel.downloadedModels().isEmpty else {
-                showTopErrorMessage("语音识别模型未下载")
-                isPressing = false
-                return
-            }
-
-            // 通知 NLLB 卸载释放内存
-            NotificationCenter.default.post(
-                name: NSNotification.Name("WhisperWillLoad"), object: nil
-            )
-
-            isReloadingWhisper = true
-            Task {
-                await speechRecognizer.loadDefaultModel()
-                await MainActor.run {
-                    isReloadingWhisper = false
-                    if speechRecognizer.isModelLoaded {
-                        VTMLog.app("✅ Whisper 重新加载成功，继续录音")
-                        // 重试录音
-                        doOrShowError {
-                            try speechRecognizer.startRecording(language: autoDetectLanguage ? nil : translator.sourceLanguage)
-                            sourceText = ""
-                            translatedText = ""
-                            isTranscribing = false
-                        }
-                    } else {
-                        showTopErrorMessage("Whisper 加载失败，请重试")
-                        isPressing = false
-                    }
-                }
-            }
             return
         }
 
-        CrashDiagnostics.log("TV.startRecording: model IS loaded, normal path")
-
-        sourceText = ""
-        translatedText = ""
-        isTranscribing = false
-
-        CrashDiagnostics.log("TV.startRecording: calling sr.startRecording(language:)")
-        do {
-            try speechRecognizer.startRecording(language: autoDetectLanguage ? nil : translator.sourceLanguage)
-            CrashDiagnostics.log("TV.startRecording: sr.startRecording SUCCESS ✓")
-        } catch {
-            CrashDiagnostics.log("TV.startRecording: sr.startRecording threw error: \(error.localizedDescription)")
-            showTopErrorMessage("录音启动失败: \(error.localizedDescription)")
-            isPressing = false
-        }
-    }
-
-    /// 简化错误处理
-    private func doOrShowError(_ block: () throws -> Void) {
-        do { try block() }
-        catch {
-            showTopErrorMessage("错误: \(error.localizedDescription)")
-            isPressing = false
+        let source = translator.sourceLanguage
+        let target = translator.targetLanguage
+        let detect = autoDetectLanguage && !fixedSource && !conversationMode
+        Task {
+            if source != "ckb", !speechRecognizer.isModelLoaded {
+                await speechRecognizer.loadDefaultModel()
+            }
+            guard isPressing, !isCancelZone else { return }
+            guard speechRecognizer.isReady(for: source) else {
+                showTopErrorMessage(source == "ckb" ? "请先导入 BuzzASR 模型。" : "请先加载 Whisper 模型。")
+                isPressing = false
+                return
+            }
+            do {
+                ttsManager.stopSpeaking()
+                try speechRecognizer.startRecording(language: detect ? nil : source)
+                recordedPair = (source, target, detect)
+                sourceTextLanguage = source
+                sourceText = ""
+                translatedText = ""
+            } catch {
+                showTopErrorMessage("录音启动失败：\(error.localizedDescription)")
+                isPressing = false
+            }
         }
     }
 
     private func stopRecordingAndTranslate() {
-        guard speechRecognizer.isRecording else { return }
-
-        let generator = UIImpactFeedbackGenerator(style: .light)
-        generator.prepare()
-        generator.impactOccurred()
-
+        guard speechRecognizer.isRecording, let pair = recordedPair else { return }
+        recordedPair = nil
+        isTranscribing = true
+        let turn = conversationMode
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         Task {
             let text = await speechRecognizer.stopRecording()
-            await MainActor.run {
-                self.sourceText = text
-                self.isTranscribing = false
-            }
-
+            isTranscribing = false
             guard !text.isEmpty else {
-                // 空结果 — 提示用户录音太短或未检测到语音
-                print("⚠️ 转录为空或空白，跳过翻译")
-                let noVoiceMessage = AppStrings.shared.get("未检测到语音，请长按说话")
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    self.sourceText = noVoiceMessage
-                }
-                // 2 秒后恢复占位文字
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-                    if self.sourceText == noVoiceMessage {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            self.sourceText = ""
-                        }
-                    }
+                if speechRecognizer.errorMessage == nil {
+                    showTopErrorMessage("未检测到语音，请长按说话。")
                 }
                 return
             }
 
-            // 🔍 自动检测源语言（如果启用）
-            if self.autoDetectLanguage {
-                if let detected = LanguageDetector.detectSourceLanguage(
-                    text: text,
-                    currentLanguage: self.translator.sourceLanguage
-                ) {
-                    VTMLog.app("🔍 自动切换源语言: \(self.translator.sourceLanguage) → \(detected)")
-                    self.translator.setLanguages(source: detected, target: self.translator.targetLanguage)
-                    // 检测成功 → 关闭自动模式，显示检测到的语言名
-                    self.autoDetectLanguage = false
-                }
+            let detected = pair.detect ? LanguageDetector.detectSourceLanguage(text: text, currentLanguage: pair.source) : nil
+            let source = detected ?? pair.source
+            if let detected {
+                translator.setLanguages(source: detected, target: pair.target)
+                autoDetectLanguage = false
             }
+            sourceText = text
+            sourceTextLanguage = source
+            await translateAndPresent(text, source: source, target: pair.target, turn: turn)
+        }
+    }
 
-            self.translator.translate(text: text) { result in
-                switch result {
-                case .success(let translated):
-                    self.translatedText = translated
-
-                    // 📝 保存翻译历史（本地 UserDefaults，最多 50 条）
-                    if !translated.isEmpty {
-                        TranslationHistoryManager.shared.addRecord(
-                            sourceText: text,
-                            translatedText: translated,
-                            sourceLanguage: self.translator.sourceLanguage,
-                            targetLanguage: self.translator.targetLanguage
-                        )
-                    }
-
-                    if self.autoPlay && !translated.isEmpty {
-                        let lang = self.translator.targetLanguage == "zh" ? "zh-CN" : "en-US"
-                        // 等 TTS 配置好音频会话后再播放（避免与录音清理竞争）
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                            self.ttsManager.speak(text: translated, language: lang)
-                        }
-                    }
-
-                    // 🔑 NLLB 翻译后 Whisper 可能被卸载了 → 后台静默重载
-                    if !self.translator.isUsingMLKit && !self.speechRecognizer.isModelLoaded {
-                        print("🔄 NLLB 翻译完成，后台重载 Whisper...")
-                        Task {
-                            await self.speechRecognizer.loadDefaultModel()
-                            print("🔄 Whisper 后台重载: \(self.speechRecognizer.isModelLoaded ? "✅" : "❌")")
-                        }
-                    }
-
-                    // 🔄 对话模式：自动切换翻译方向
-                    if self.conversationMode {
-                        self.conversationDirectionIsAToB.toggle()
-                        let newSource = self.conversationDirectionIsAToB
-                            ? UserDefaults.standard.string(forKey: "conversationSourceLang") ?? self.translator.sourceLanguage
-                            : self.translator.targetLanguage
-                        let newTarget = self.conversationDirectionIsAToB
-                            ? self.translator.targetLanguage
-                            : UserDefaults.standard.string(forKey: "conversationSourceLang") ?? self.translator.sourceLanguage
-                        self.translator.setLanguages(source: newSource, target: newTarget)
-                    }
-
-                case .failure(let error):
-                    self.showTopErrorMessage("翻译失败: \(error.localizedDescription)")
-                }
+    private func translateAndPresent(_ text: String, source: String, target: String, turn: Bool) async {
+        do {
+            let result = try await translator.translateAsync(text: text, source: source, target: target)
+            translatedText = result
+            translatedTextLanguage = target
+            if !result.isEmpty {
+                TranslationHistoryManager.shared.addRecord(
+                    sourceText: text, translatedText: result,
+                    sourceLanguage: source, targetLanguage: target
+                )
+                if autoPlay { speakTranslation(result, language: target) }
+                if turn { translator.setLanguages(source: target, target: source) }
             }
+        } catch {
+            showTopErrorMessage("翻译失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func speakTranslation(_ text: String, language: String) {
+        if !ttsManager.speak(text: text, language: Translator.toBCP47(language)) {
+            showTopErrorMessage("系统没有可用的 \(Translator.displayName(for: language)) 本地音色。")
         }
     }
 }
@@ -1100,34 +922,16 @@ struct LanguagePickerView: View {
     let currentLanguage: String
     let onSelect: (String) -> Void
     let isSourcePicker: Bool
+    let allowsAutomatic: Bool
 
     @Environment(\.dismiss) private var dismiss
     @AppStorage("autoDetectLanguage") private var autoDetectLanguage = true
-
-    // 15 种常用语言
-    private let languages: [(name: String, code: String)] = [
-        ("中文", "zh"),
-        ("English", "en"),
-        ("日本語", "ja"),
-        ("한국어", "ko"),
-        ("Español", "es"),
-        ("Français", "fr"),
-        ("Deutsch", "de"),
-        ("Português", "pt"),
-        ("Русский", "ru"),
-        ("العربية", "ar"),
-        ("Italiano", "it"),
-        ("Nederlands", "nl"),
-        ("Polski", "pl"),
-        ("Türkçe", "tr"),
-        ("ไทย", "th"),
-    ]
 
     var body: some View {
         NavigationStack {
             List {
                 // 自动检测（仅源语言选择器）
-                if isSourcePicker {
+                if isSourcePicker && allowsAutomatic {
                     Button {
                         let generator = UIImpactFeedbackGenerator(style: .light)
                         generator.impactOccurred()
@@ -1148,11 +952,11 @@ struct LanguagePickerView: View {
                     }
                 }
 
-                ForEach(languages, id: \.code) { lang in
+                ForEach(Translator.languages, id: \.code) { lang in
                     Button {
                         let generator = UIImpactFeedbackGenerator(style: .light)
                         generator.impactOccurred()
-                        autoDetectLanguage = false
+                        if isSourcePicker { autoDetectLanguage = false }
                         onSelect(lang.code)
                         dismiss()
                     } label: {
@@ -1160,7 +964,7 @@ struct LanguagePickerView: View {
                             Text(LocalizedStringKey(lang.name))
                                 .foregroundColor(.primary)
                             Spacer()
-                            if !autoDetectLanguage && lang.code == currentLanguage {
+                            if !(isSourcePicker && allowsAutomatic && autoDetectLanguage) && lang.code == currentLanguage {
                                 Image(systemName: "checkmark")
                                     .foregroundColor(.blue)
                             }

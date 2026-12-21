@@ -3,13 +3,15 @@ name: VTM unsigned iOS Release
 on:
   workflow_dispatch:
   push:
-    branches: [main, ci/vtm-unsigned-ipa]
+    branches: [main, ci/vtm-unsigned-ipa, feature/sorani-offline]
     paths:
       - '.github/workflows/ios-release.yml'
       - 'scripts/ci-frameworks.sh'
       - 'VTM/**'
       - 'VTM.xcodeproj/**'
       - 'VTM.xcworkspace/**'
+      - 'tests/nllb/**'
+      - 'tests/buzz/**'
       - 'Podfile*'
 
 permissions:
@@ -55,11 +57,15 @@ jobs:
                   <(grep -v '^PODFILE CHECKSUM:' Podfile.lock)
           cmp Podfile.lock Pods/Manifest.lock
 
+      - name: Check the pinned NLLB tokenizer
+        run: bash tests/nllb/run.sh
+
       - name: Build unsigned Release for iPhone
         run: |
           set -o pipefail
           xcodebuild -workspace VTM.xcworkspace -scheme VTM -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' \
+            -onlyUsePackageVersionsFromResolvedFile \
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' \
             DEVELOPMENT_TEAM='' ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
@@ -132,6 +138,19 @@ jobs:
           bytes=$(stat -f %z VTM-unsigned.ipa)
           echo "::notice title=Verified unsigned IPA::$xcode, iOS SDK $sdk, arm64, $bytes bytes, SHA-256 $(cut -d' ' -f1 VTM-unsigned.ipa.sha256)"
 
+      - name: Report compiler errors
+        if: failure()
+        run: |
+          if [[ -f "$RUNNER_TEMP/xcodebuild.log" ]]; then
+            python3 - <<'PYLOG'
+          import os
+          from pathlib import Path
+          lines = (Path(os.environ["RUNNER_TEMP"]) / "xcodebuild.log").read_text(errors="replace").splitlines()
+          for line in [line.strip() for line in lines if "error:" in line.lower()][:12]:
+              print("::error::" + line[:800].replace("%", "%25"))
+          PYLOG
+          fi
+
       - name: Keep compiler output for diagnosis
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -140,3 +159,35 @@ jobs:
           path: ${{ runner.temp }}/xcodebuild.log
           if-no-files-found: ignore
           retention-days: 7
+
+  buzzasr-smoke:
+    if: github.ref == 'refs/heads/feature/sorani-offline'
+    needs: release
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare the gated BuzzASR model on the runner
+        env:
+          HF_TOKEN: \${{ secrets.HF_TOKEN }}
+        run: python3 tests/models/download_buzz.py "$RUNNER_TEMP/buzzasr-sorani-ckb-4bit"
+      - name: Run the local Core ML transcription path
+        shell: bash
+        run: |
+          set -o pipefail
+          bash tests/buzz/run.sh "$RUNNER_TEMP/buzzasr-sorani-ckb-4bit" 2>&1 | tee "$RUNNER_TEMP/buzz-smoke.log"
+      - name: Report the BuzzASR error
+        if: failure()
+        run: |
+          if [[ -f "$RUNNER_TEMP/buzz-smoke.log" ]]; then
+            python3 - <<'PYLOG'
+          import os
+          from pathlib import Path
+          lines = (Path(os.environ["RUNNER_TEMP"]) / "buzz-smoke.log").read_text(errors="replace").splitlines()
+          errors = [line.strip() for line in lines if "error" in line.lower()]
+          for line in (errors or lines[-5:])[:10]:
+              print("::error::" + line[:800].replace("%", "%25"))
+          PYLOG
+          fi

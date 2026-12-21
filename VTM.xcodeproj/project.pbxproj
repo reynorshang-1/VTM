@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		9A82E8CA3CC23A516F1A0BE8 /* WhisperKit in Frameworks */ = {isa = PBXBuildFile; productRef = 9A82E8CA3CC23A516F1A0BE7 /* WhisperKit */; };
 		8A3F1C4D2E5B6A7091827364 /* whisper.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9B4E2D5C3F6A7B8091827365 /* whisper.framework */; };
 		8A3F1C4D2E5B6A7091827370 /* onnxruntime.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9B4E2D5C3F6A7B8091827371 /* onnxruntime.framework */; };
 		F1E2D3C4B5A60708091827401 /* whisper.framework in CopyFiles */ = {isa = PBXBuildFile; fileRef = 9B4E2D5C3F6A7B8091827365 /* whisper.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
@@ -48,6 +49,7 @@
 			files = (
 				8A3F1C4D2E5B6A7091827364 /* whisper.framework in Frameworks */,
 				8A3F1C4D2E5B6A7091827370 /* onnxruntime.framework in Frameworks */,
+				9A82E8CA3CC23A516F1A0BE8 /* WhisperKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -98,6 +100,7 @@
 			);
 			name = VTM;
 			packageProductDependencies = (
+				9A82E8CA3CC23A516F1A0BE7 /* WhisperKit */,
 			);
 			productName = VTM;
 			productReference = 0B527DD32FB246E300A124F2 /* VTM.app */;
@@ -131,6 +134,9 @@
 			);
 			mainGroup = 0B527DCA2FB246E300A124F2;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				9A82E8CA3CC23A516F1A0BE6 /* XCRemoteSwiftPackageReference "argmax-oss-swift" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 0B527DD42FB246E300A124F2 /* Products */;
 			projectDirPath = "";
@@ -481,6 +487,24 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+/* Begin XCRemoteSwiftPackageReference section */
+		9A82E8CA3CC23A516F1A0BE6 /* XCRemoteSwiftPackageReference "argmax-oss-swift" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/argmaxinc/argmax-oss-swift";
+			requirement = {
+				kind = revision;
+				revision = a2e6e622cb6d26dda8df9f3182bd72575432e655;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		9A82E8CA3CC23A516F1A0BE7 /* WhisperKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 9A82E8CA3CC23A516F1A0BE6 /* XCRemoteSwiftPackageReference "argmax-oss-swift" */;
+			productName = WhisperKit;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 0B527DCB2FB246E300A124F2 /* Project object */;
 }

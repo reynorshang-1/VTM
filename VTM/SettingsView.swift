@@ -19,24 +19,6 @@ struct SettingsView: View {
     @State private var showActivationSheet = false
     @StateObject private var activationManager = ActivationManager.shared
 
-    let languages: [(String, String)] = [
-        ("中文", "zh-CN"),
-        ("English", "en-US"),
-        ("日本語", "ja-JP"),
-        ("한국어", "ko-KR"),
-        ("Español", "es-ES"),
-        ("Français", "fr-FR"),
-        ("Deutsch", "de-DE"),
-        ("Português", "pt-PT"),
-        ("Русский", "ru-RU"),
-        ("العربية", "ar-SA"),
-        ("Italiano", "it-IT"),
-        ("Nederlands", "nl-NL"),
-        ("Polski", "pl-PL"),
-        ("Türkçe", "tr-TR"),
-        ("ไทย", "th-TH"),
-    ]
-
     var body: some View {
         NavigationStack {
             Form {
@@ -94,19 +76,23 @@ struct SettingsView: View {
                 // MARK: - 翻译设置
                 Section {
                     Picker(selection: $sourceLanguage) {
-                        ForEach(languages, id: \.1) { name, code in
-                            Text(name).tag(code)
+                        ForEach(Translator.languages, id: \.locale) { language in
+                            Text(language.name).tag(language.locale)
                         }
                     } label: { Text(L10n: "源语言") }
 
                     Picker(selection: $targetLanguage) {
-                        ForEach(languages, id: \.1) { name, code in
-                            Text(name).tag(code)
+                        ForEach(Translator.languages, id: \.locale) { language in
+                            Text(language.name).tag(language.locale)
                         }
                     } label: { Text(L10n: "目标语言") }
 
                     Toggle(isOn: $autoPlay) { Text(L10n: "翻译后自动播放语音") }
                     Toggle(isOn: $autoDetectLanguage) { Text(L10n: "自动检测源语言") }
+                        .disabled(Translator.usesExplicitSource(sourceLanguage, targetLanguage))
+                    if Translator.usesExplicitSource(sourceLanguage, targetLanguage) {
+                        Text("按所选源语言识别。").font(.caption).foregroundStyle(.secondary)
+                    }
                     Toggle(isOn: $conversationMode) { Text(L10n: "对话模式") }
                 } header: { Text(L10n: "翻译设置") }
 

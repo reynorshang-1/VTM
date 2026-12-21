@@ -134,13 +134,16 @@ struct HistoryView: View {
                 .font(.subheadline)
                 .foregroundColor(.primary)
                 .lineLimit(2)
+                .frame(maxWidth: .infinity,
+                       alignment: Translator.readsRightToLeft(record.sourceLanguage) ? .trailing : .leading)
 
             // 译文
             Text(record.translatedText)
                 .font(.subheadline)
                 .foregroundColor(.green)
                 .lineLimit(2)
-                .padding(.leading, 4)
+                .frame(maxWidth: .infinity,
+                       alignment: Translator.readsRightToLeft(record.targetLanguage) ? .trailing : .leading)
         }
         .padding(.vertical, 4)
     }

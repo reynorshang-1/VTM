@@ -7,216 +7,96 @@
 //
 
 import Foundation
-import Combine
+import MLKitCommon
 import MLKitTranslate
 
 /// Google ML Kit 翻译引擎
 /// 利用 ML Kit 的离线模型（~30MB/语言对），质量远优于 NLLB distilled
 final class MLKitTranslator: NSObject, TranslationEngine {
 
-    // MARK: - Published State
-
-    /// 当前活跃的 MLKit Translator 实例（按语言对缓存）
-    private var activeTranslator: MLKitTranslatorNative?
-
-    /// 当前缓存的源语言
-    private var cachedSourceLang: String?
-
-    /// 当前缓存的目标语言
-    private var cachedTargetLang: String?
-
-    /// 模型是否已下载（缓存状态下可能不准确，实际以 ML Kit 内部判断为准）
-    @Published var isModelDownloaded: Bool = false
-
-    /// 是否正在下载模型
-    @Published var isDownloadingModel: Bool = false
-
-    // MARK: - TranslationEngine
-
     var engineName: String { "Google ML Kit" }
+    var isReady: Bool { true }
 
-    var isReady: Bool {
-        // ML Kit 不需要显式"加载"，模型按需下载
-        // 只要 SDK 可用，即可认为就绪
-        #if canImport(MLKitTranslate)
-        return true
-        #else
-        return false
-        #endif
+    static func hasInstalledModel(for code: String) -> Bool {
+        guard let language = language(for: code) else { return false }
+        if language == .english { return true }
+        let model = TranslateRemoteModel.translateRemoteModel(language: language)
+        return ModelManager.modelManager().isModelDownloaded(model)
     }
 
-    // MARK: - Public API
-
-    /// 翻译文本（回调版本）
-    func translate(
-        text: String,
-        sourceLang: String,
-        targetLang: String,
-        completion: @escaping (Result<String, Error>) -> Void
-    ) {
-        #if canImport(MLKitTranslate)
-        performMLKitTranslation(
-            text: text,
-            sourceLang: sourceLang,
-            targetLang: targetLang,
-            completion: completion
-        )
-        #else
-        completion(.failure(MLKitError.sdkNotAvailable))
-        #endif
+    private static func language(for code: String) -> TranslateLanguage? {
+        let shortCode = code.lowercased().split(separator: "-").first.map(String.init) ?? code
+        return TranslateLanguage.allLanguages().first { $0.rawValue == shortCode }
     }
 
-    /// 翻译文本（async/await 版本）
-    func translateAsync(
-        text: String,
-        sourceLang: String,
-        targetLang: String
-    ) async throws -> String {
-        return try await withCheckedThrowingContinuation { continuation in
-            translate(text: text, sourceLang: sourceLang, targetLang: targetLang) { result in
-                continuation.resume(with: result)
+    private func makeTranslator(source: String, target: String) throws -> MLKitTranslatorNative {
+        guard let from = Self.language(for: source), let to = Self.language(for: target) else {
+            throw MLKitError.unsupportedLanguage(source, target)
+        }
+        return MLKitTranslate.Translator.translator(options: TranslatorOptions(sourceLanguage: from, targetLanguage: to))
+    }
+
+    func translate(text: String, sourceLang: String, targetLang: String,
+                   completion: @escaping (Result<String, Error>) -> Void) {
+        Task {
+            do {
+                completion(.success(try await translateAsync(text: text, sourceLang: sourceLang, targetLang: targetLang)))
+            } catch {
+                completion(.failure(error))
             }
         }
     }
 
-    // MARK: - Private: ML Kit 实际调用
-
-    #if canImport(MLKitTranslate)
-    private func performMLKitTranslation(
-        text: String,
-        sourceLang: String,
-        targetLang: String,
-        completion: @escaping (Result<String, Error>) -> Void
-    ) {
+    func translateAsync(text: String, sourceLang: String, targetLang: String) async throws -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            completion(.success(""))
-            return
+        guard !trimmed.isEmpty else { return "" }
+        let native = try makeTranslator(source: sourceLang, target: targetLang)
+        if !Self.hasInstalledModel(for: sourceLang) || !Self.hasInstalledModel(for: targetLang) {
+            if Set([sourceLang, targetLang]) == Set(["zh", "ar"]) {
+                throw MLKitError.missingChineseArabicModels
+            }
+            try await prepareModels(using: native)
         }
 
-        // 获取或创建 Translator 实例
-        guard let sourceLanguage = translateLanguage(from: sourceLang),
-              let targetLanguage = translateLanguage(from: targetLang) else {
-            completion(.failure(MLKitError.unsupportedLanguage(sourceLang, targetLang)))
-            return
-        }
-
-        let options = TranslatorOptions(sourceLanguage: sourceLanguage, targetLanguage: targetLanguage)
-        let translator: MLKitTranslate.Translator = MLKitTranslate.Translator.translator(options: options)
-
-        let conditions = ModelDownloadConditions(
-            allowsCellularAccess: true,
-            allowsBackgroundDownloading: false
-        )
-
-        // 🔑 始终走 downloadModelIfNeeded（ML Kit 自带幂等：已下载会秒过）
-        // 不做预检查，避免 ModelManager 状态与实际文件不一致导致误判
-        DispatchQueue.main.async { self.isDownloadingModel = true }
-        VTMLog.translation("📥 ML Kit: 确保 zh↔en 模型已下载...")
-
-        translator.downloadModelIfNeeded(with: conditions) { [weak self] (error: Error?) in
-            DispatchQueue.main.async { self?.isDownloadingModel = false }
-
-            if let error = error {
-                VTMLog.error("ML Kit 模型下载失败: \(error.localizedDescription)", category: "Translation")
-                completion(.failure(MLKitError.modelDownloadFailed(error.localizedDescription)))
-                return
-            }
-
-            DispatchQueue.main.async { self?.isModelDownloaded = true }
-            VTMLog.translation("✅ ML Kit 模型就绪，开始翻译...")
-
-            // 🔤 zh→en 翻译前：专有名词预替换（解决 ML Kit 不认识音译词的问题）
-            let textToTranslate: String
-            if sourceLang.hasPrefix("zh"), targetLang.hasPrefix("en") {
-                textToTranslate = NamedEntityReplacer.preReplaceForChineseToEnglish(trimmed)
-            } else {
-                textToTranslate = trimmed
-            }
-
-            // 模型已确保下载，执行翻译
-            translator.translate(textToTranslate) { translatedText, error in
-                if let error = error {
-                    VTMLog.error("ML Kit 翻译失败: \(error.localizedDescription)", category: "Translation")
-                    completion(.failure(MLKitError.translationFailed(error.localizedDescription)))
-                } else if let translated = translatedText {
-                    // 后处理：检测并移除 ML Kit 偶尔产生的尾部重复短语
-                    let deduped = Self.removeTrailingDuplication(translated)
-                    if deduped != translated {
-                        VTMLog.translation("🔁 ML Kit 去重: \"\(translated)\" → \"\(deduped)\"")
+        let input = sourceLang == "zh" && targetLang == "en"
+            ? NamedEntityReplacer.preReplaceForChineseToEnglish(trimmed)
+            : trimmed
+        let translated: String = try await withCheckedThrowingContinuation { continuation in
+            native.translate(input) { [native] text, error in
+                // Keep the SDK translator alive through its completion callback.
+                withExtendedLifetime(native) {
+                    if let error {
+                        continuation.resume(throwing: MLKitError.translationFailed(error.localizedDescription))
+                    } else if let text, !text.isEmpty {
+                        continuation.resume(returning: text)
+                    } else {
+                        continuation.resume(throwing: MLKitError.emptyResult)
                     }
-                    completion(.success(deduped))
-                } else {
-                    completion(.failure(MLKitError.emptyResult))
+                }
+            }
+        }
+        return Self.removeTrailingDuplication(translated)
+    }
+
+    func installModels(source: String, target: String) async throws {
+        guard !Self.hasInstalledModel(for: source) || !Self.hasInstalledModel(for: target) else { return }
+        try await prepareModels(using: makeTranslator(source: source, target: target))
+    }
+
+    private func prepareModels(using native: MLKitTranslatorNative) async throws {
+        let conditions = ModelDownloadConditions(allowsCellularAccess: true, allowsBackgroundDownloading: false)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            native.downloadModelIfNeeded(with: conditions) { [native] error in
+                withExtendedLifetime(native) {
+                    if let error {
+                        continuation.resume(throwing: MLKitError.modelDownloadFailed(error.localizedDescription))
+                    } else {
+                        continuation.resume()
+                    }
                 }
             }
         }
     }
-
-    // MARK: - Language Mapping
-
-    /// 将 BCP-47 代码映射到 ML Kit TranslateLanguage
-    /// ML Kit TranslateLanguage 的 rawValue 就是 BCP-47 主语言代码
-    private func translateLanguage(from bcp47: String) -> TranslateLanguage? {
-        let normalized = Self.normalizeBCP47(bcp47)
-        return TranslateLanguage.allLanguages().first { lang in
-            lang.rawValue == normalized
-        }
-    }
-    #endif
-
-    /// 标准化 BCP-47 → 主语言代码
-    private static func normalizeBCP47(_ code: String) -> String {
-        let components = code.split(separator: "-")
-        return components.first.map(String.init) ?? code
-    }
-
-    // MARK: - Prewarm（预下载主力语言对模型）
-
-    /// 预下载 ML Kit zh↔en 模型（异步，不阻塞）
-    /// 在 App 启动时调用，确保第一次翻译前模型已就绪
-    /// ⚠️ ML Kit 需要 source 和 target 两个语言模型都下载
-    #if canImport(MLKitTranslate)
-    func prewarm() {
-        guard let sourceLanguage = translateLanguage(from: "zh"),
-              let targetLanguage = translateLanguage(from: "en") else {
-            VTMLog.error("ML Kit 预下载: zh/en 语言映射失败", category: "Translation")
-            return
-        }
-
-        VTMLog.translation("📥 ML Kit 开始预下载 zh↔en 模型 (~30MB)...")
-
-        let options = TranslatorOptions(sourceLanguage: sourceLanguage, targetLanguage: targetLanguage)
-        let translator = MLKitTranslate.Translator.translator(options: options)
-
-        // 🔑 强引用持有 Translator，防止异步回调期间被释放
-        // 局部变量在 prewarm() 返回后立即出作用域，ML Kit 内部不会 retain
-        activeTranslator = translator
-
-        let conditions = ModelDownloadConditions(
-            allowsCellularAccess: true,
-            allowsBackgroundDownloading: false
-        )
-
-        DispatchQueue.main.async { self.isDownloadingModel = true }
-
-        translator.downloadModelIfNeeded(with: conditions) { [weak self] error in
-            DispatchQueue.main.async {
-                self?.isDownloadingModel = false
-                // 释放强引用
-                self?.activeTranslator = nil
-                if let error = error {
-                    VTMLog.error("ML Kit 预下载失败: \(error.localizedDescription)", category: "Translation")
-                } else {
-                    self?.isModelDownloaded = true
-                    VTMLog.translation("✅ ML Kit zh↔en 模型预下载完成")
-                }
-            }
-        }
-    }
-    #else
-    func prewarm() { /* ML Kit SDK 不可用 */ }
-    #endif
 
     // MARK: - 尾部重复检测
 
@@ -273,7 +153,7 @@ final class MLKitTranslator: NSObject, TranslationEngine {
 // MARK: - ML Kit 错误类型
 
 enum MLKitError: LocalizedError {
-    case sdkNotAvailable
+    case missingChineseArabicModels
     case unsupportedLanguage(String, String)
     case modelDownloadFailed(String)
     case translationFailed(String)
@@ -281,8 +161,8 @@ enum MLKitError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .sdkNotAvailable:
-            return "ML Kit SDK 不可用，请检查项目配置"
+        case .missingChineseArabicModels:
+            return "请在模型管理中下载中文和阿拉伯语翻译语言包。下载后即可断网互译。"
         case .unsupportedLanguage(let src, let tgt):
             return "ML Kit 不支持 \"\(src)\" → \"\(tgt)\" 的语言对"
         case .modelDownloadFailed(let detail):

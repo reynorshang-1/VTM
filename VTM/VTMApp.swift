@@ -57,31 +57,10 @@ struct VTMApp: App {
 
                             ActivationManager.shared.setFirstLaunchDateIfNeeded()
 
-                            Task {
-                                VTMLog.model("🔄 自动加载 Whisper 模型...")
-                                await sr.loadDefaultModel()
-                                VTMLog.model("✅ Whisper 加载完成: \(sr.isModelLoaded)")
-                            }
-
-                            tr.prewarmMLKit()
+                            prepareSpeechRecognizer()
                         }
-                        .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("ModelDownloaded"))) { _ in
-                            Task {
-                                VTMLog.download("📦 模型下载完成通知 — 开始加载")
-                                CrashDiagnostics.log("APP.ModelDownloaded: notification received, isModelLoaded=\(sr.isModelLoaded)")
-                                CrashDiagnostics.logMemory(tag: "download.notify")
-
-                                if !sr.isModelLoaded {
-                                    await sr.loadDefaultModel()
-                                    CrashDiagnostics.log("APP.ModelDownloaded: Whisper loaded=\(sr.isModelLoaded)")
-                                } else {
-                                    CrashDiagnostics.log("APP.ModelDownloaded: Whisper already loaded, skipping")
-                                }
-                                tr.prewarmMLKit()
-
-                                VTMLog.download("✅ 下载后加载完成 — Whisper: \(sr.isModelLoaded)")
-                                CrashDiagnostics.logMemory(tag: "download.complete")
-                            }
+                        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("ModelDownloaded"))) { _ in
+                            prepareSpeechRecognizer()
                         }
                         .onChange(of: scenePhase) { _, newPhase in
                             if newPhase == .background || newPhase == .inactive {
@@ -93,6 +72,11 @@ struct VTMApp: App {
                 }
             }
         }
+    }
+
+    private func prepareSpeechRecognizer() {
+        guard translator.sourceLanguage != "ckb", !translator.isTranslating else { return }
+        Task { await speechRecognizer.loadDefaultModel() }
     }
 
     private var colorScheme: ColorScheme? {

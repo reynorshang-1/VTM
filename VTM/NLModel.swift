@@ -3,7 +3,7 @@
 //  VTM
 //
 //  NLLB-200 ONNX 翻译模型定义 — 可选高级翻译引擎
-//  - 一个模型: distilled 600M (量化版 ~940 MB)
+//  - 一个模型: distilled 600M (量化版 ~917 MB)
 //  - Encoder + Decoder + Tokenizer + SentencePiece 四文件
 //
 
@@ -12,12 +12,13 @@ import Foundation
 // MARK: - Model File Descriptor
 
 /// 单个模型文件描述
-struct NLModelFile: Identifiable {
+nonisolated struct NLModelFile: Identifiable, Sendable {
     let id = UUID()
     let name: String
     let url: String
     let filename: String
     let fileSize: Int64
+    let sha256: String
 
     var localURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -25,7 +26,8 @@ struct NLModelFile: Identifiable {
     }
 
     func exists() -> Bool {
-        FileManager.default.fileExists(atPath: localURL.path)
+        let size = try? localURL.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        return size.map(Int64.init) == fileSize
     }
 
     var formattedSize: String {
@@ -38,7 +40,7 @@ struct NLModelFile: Identifiable {
 
 // MARK: - NLModel
 
-struct NLModel: Identifiable {
+nonisolated struct NLModel: Identifiable, Sendable {
     let id = UUID()
     let name: String
     let info: String
@@ -82,37 +84,39 @@ struct NLModel: Identifiable {
 
     // MARK: - 唯一模型
 
-    /// NLLB-200 蒸馏 600M (量化版)
-    /// 来源: Xenova/nllb-200-distilled-600M (Apache 2.0)
-    /// 总计 ~940 MB — 可选下载，默认可使用 Apple Translation
+    // Keep the download revision aligned with the vocabulary and ONNX tensor layout.
     static let distilled600M = NLModel(
         name: "nllb-200-distilled-600M",
-        info: "600M 参数 · ~940 MB · 200 语言",
-        supportedPairs: "200 种语言互译（含中英日韩法德俄阿等）",
+        info: "600M 参数 · ~917 MB · 200 语言",
+        supportedPairs: "支持索拉尼语、中文、阿拉伯语等",
         files: [
             NLModelFile(
                 name: "Encoder (量化版)",
-                url: "https://huggingface.co/Xenova/nllb-200-distilled-600M/resolve/main/onnx/encoder_model_quantized.onnx",
+                url: "https://huggingface.co/Xenova/nllb-200-distilled-600M/resolve/261c31d1a5732c67cdd16d80e8d6088507c7ccea/onnx/encoder_model_quantized.onnx",
                 filename: "nllb-600M_encoder_quantized.onnx",
-                fileSize: 419 * 1024 * 1024
+                fileSize: 419120483,
+                sha256: "5cde664eacba07a62f198857ec6c06e09572b1ebb77c8137f1fa99ac604a3a28"
             ),
             NLModelFile(
                 name: "Decoder (量化版)",
-                url: "https://huggingface.co/Xenova/nllb-200-distilled-600M/resolve/main/onnx/decoder_model_merged_quantized.onnx",
+                url: "https://huggingface.co/Xenova/nllb-200-distilled-600M/resolve/261c31d1a5732c67cdd16d80e8d6088507c7ccea/onnx/decoder_model_merged_quantized.onnx",
                 filename: "nllb-600M_decoder_quantized.onnx",
-                fileSize: 476 * 1024 * 1024
+                fileSize: 475505771,
+                sha256: "dd66608c2a4194e78f95548fa0e64f24302303698c5b09fa8e1f9e16ec00676b"
             ),
             NLModelFile(
                 name: "Tokenizer",
-                url: "https://huggingface.co/Xenova/nllb-200-distilled-600M/resolve/main/tokenizer.json",
+                url: "https://huggingface.co/Xenova/nllb-200-distilled-600M/resolve/261c31d1a5732c67cdd16d80e8d6088507c7ccea/tokenizer.json",
                 filename: "nllb-600M_tokenizer.json",
-                fileSize: 18 * 1024 * 1024
+                fileSize: 17331224,
+                sha256: "8ac789ad7dabea44d41537822d48c516ba358374c51813e2cba78c006e150c94"
             ),
             NLModelFile(
                 name: "SentencePiece 模型",
-                url: "https://huggingface.co/Xenova/nllb-200-distilled-600M/resolve/main/sentencepiece.bpe.model",
+                url: "https://huggingface.co/Xenova/nllb-200-distilled-600M/resolve/261c31d1a5732c67cdd16d80e8d6088507c7ccea/sentencepiece.bpe.model",
                 filename: "nllb-600M_sentencepiece.bpe.model",
-                fileSize: 5 * 1024 * 1024
+                fileSize: 4852054,
+                sha256: "14bb8dfb35c0ffdea7bc01e56cea38b9e3d5efcdcb9c251d6b40538e1aab555a"
             ),
         ]
     )

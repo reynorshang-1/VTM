@@ -20,6 +20,9 @@ struct ModelManagementView: View {
     @State private var isOnWiFi = true
     @State private var showCellularWarning = false
     @State private var showClearConfirm = false
+    @State private var importingSorani = false
+    @State private var downloadingNLLB = false
+    @State private var clearError: String?
 
     /// "i" 信息弹窗
     @State private var infoModelType: InfoModelType?
@@ -60,41 +63,37 @@ struct ModelManagementView: View {
                     }
                 }
 
-                // MARK: - 2. ML Kit 翻译
+                SoraniModelView(installing: $importingSorani)
+
                 modelCard(
                     icon: "sparkles",
                     color: .purple,
                     title: "ML Kit",
-                    subtitle: "主力翻译引擎 · Google 设备端",
+                    subtitle: "中文 ↔ 阿拉伯语 · 本地翻译",
                     status: mlKitStatus,
-                    sizeMB: "~30 MB / 语言对",
+                    sizeMB: "~30 MB / 语言包",
                     infoType: .mlKit
                 ) {
                     VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Image(systemName: mlKitStatus.isReady ? "checkmark.circle.fill" : "circle")
-                                .foregroundColor(mlKitStatus.isReady ? .green : .secondary)
-                                .font(.caption)
-                            Text(L10n: "zh ↔ en 模型")
-                                .font(.caption)
-                            Spacer()
-                            if translator.isMLKitDownloading {
-                                ProgressView()
-                                    .scaleEffect(0.7)
-                            }
+                        Label(translator.hasChinesePack ? "中文语言包已下载" : "中文语言包未下载",
+                              systemImage: translator.hasChinesePack ? "checkmark.circle" : "circle")
+                        Label(translator.hasArabicPack ? "阿拉伯语语言包已下载" : "阿拉伯语语言包未下载",
+                              systemImage: translator.hasArabicPack ? "checkmark.circle" : "circle")
+                        if translator.isMLKitDownloading {
+                            ProgressView("正在下载语言包…")
+                        } else if !translator.hasChinesePack || !translator.hasArabicPack {
+                            Button("下载中文和阿拉伯语语言包") { translator.prepareMLKit(target: "ar") }
+                                .buttonStyle(.bordered)
                         }
-
-                        if !mlKitStatus.isReady && !translator.isMLKitDownloading {
-                            Button {
-                                translator.prewarmMLKit()
-                            } label: {
-                                Label(L10n: "预下载 zh↔en 模型", systemImage: "arrow.down.circle")
-                                    .font(.caption)
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                        if !translator.hasChinesePack && !translator.isMLKitDownloading {
+                            Button("仅下载中文语言包（中英互译）") { translator.prepareMLKit(target: "en") }
+                                .buttonStyle(.bordered)
+                        }
+                        if let error = translator.setupError {
+                            Text(error).foregroundStyle(.red)
                         }
                     }
+                    .font(.caption)
                 }
 
                 // MARK: - 3. NLLB-200 翻译
@@ -102,13 +101,13 @@ struct ModelManagementView: View {
                     icon: "globe.asia.australia.fill",
                     color: .orange,
                     title: "NLLB-200",
-                    subtitle: "200 语言离线翻译后备引擎",
+                    subtitle: "索拉尼语 ↔ 中文、阿拉伯语 · 本地翻译",
                     status: nllbStatus,
-                    sizeMB: "~940 MB",
+                    sizeMB: NLModel.distilled600M.formattedTotalSize,
                     infoType: .nllb
                 ) {
                     ForEach([NLModel.distilled600M]) { model in
-                        NLModelDownloadButton(model: model)
+                        NLModelDownloadButton(model: model, downloading: $downloadingNLLB)
                     }
                 }
 
@@ -117,6 +116,11 @@ struct ModelManagementView: View {
 
                 // MARK: - 清除缓存
                 clearCacheSection
+                    .disabled(importingSorani || downloadingNLLB || speechRecognizer.isRecording
+                              || speechRecognizer.isTranscribing || translator.isTranslating)
+                if let clearError {
+                    Text(clearError).font(.caption).foregroundStyle(.red)
+                }
             }
             .padding()
         }
@@ -132,7 +136,7 @@ struct ModelManagementView: View {
             Button(AppStrings.shared.get("取消"), role: .cancel) { }
             Button(AppStrings.shared.get("确认清除"), role: .destructive) { clearAllModels() }
         } message: {
-            Text(L10n: "将删除所有已下载的模型文件，需要重新下载才能使用。确定继续吗？")
+            Text("将删除 Whisper、BuzzASR 和 NLLB 的本地文件。ML Kit 语言包由系统保留。")
         }
         .sheet(item: $infoModelType) { type in
             modelInfoSheet(type)
@@ -156,8 +160,8 @@ struct ModelManagementView: View {
     private var mlKitStatus: ModelStatus {
         if translator.isMLKitDownloading {
             return .downloading
-        } else if translator.isMLKitReady {
-            return .loaded
+        } else if translator.hasChinesePack && translator.hasArabicPack {
+            return .downloaded
         } else {
             return .notDownloaded
         }
@@ -283,7 +287,7 @@ struct ModelManagementView: View {
                                 ("速度", "极快（设备端推理）"),
                                 ("支持", "60+ 语言，含中英日韩等"),
                                 ("主力", "VTM 默认翻译引擎"),
-                                ("策略", "首次使用前自动下载"),
+                                ("策略", "中阿互译请预先下载两种语言包"),
                             ]
                         )
                     case .nllb:
@@ -294,7 +298,7 @@ struct ModelManagementView: View {
                             description: "Meta AI 的多语言翻译模型，支持 200 种语言。VTM 使用 ONNX Runtime 进行设备端推理。",
                             details: [
                                 ("模型", "distilled-600M (INT8 量化)"),
-                                ("大小", "~940 MB（4个文件）"),
+                                ("大小", NLModel.distilled600M.formattedTotalSize),
                                 ("范围", "200 种语言间互译"),
                                 ("速度", "较慢（CPU 推理，短句 ~3-10s）"),
                                 ("角色", "后备引擎，仅 ML Kit 不支持时使用"),
@@ -398,15 +402,20 @@ struct ModelManagementView: View {
     // MARK: - Actions
 
     private func clearAllModels() {
-        for model in WhisperModel.availableModels where model.fileExists() {
-            try? FileManager.default.removeItem(at: model.fileURL)
-        }
-        for model in [NLModel.distilled600M] {
-            for file in model.files where file.exists() {
-                try? FileManager.default.removeItem(at: file.localURL)
+        clearError = nil
+        speechRecognizer.unload()
+        translator.unloadNLLB()
+        let manager = FileManager.default
+        do {
+            try SoraniModel.remove()
+            let files = WhisperModel.availableModels.map(\.fileURL) + NLModel.distilled600M.files.map(\.localURL)
+            for file in files where manager.fileExists(atPath: file.path) {
+                try manager.removeItem(at: file)
             }
+        } catch {
+            clearError = error.localizedDescription
         }
-        print("🗑️ 所有模型缓存已清除")
+        NotificationCenter.default.post(name: Notification.Name("ModelDownloaded"), object: nil)
     }
 
     // MARK: - Network Monitor

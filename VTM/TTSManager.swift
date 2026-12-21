@@ -23,34 +23,20 @@ class TTSManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     /// - Parameters:
     ///   - text: 要朗读的文本
     ///   - language: BCP-47 语言代码 (默认 en-US)
-    func speak(text: String, language: String = "en-US") {
-        guard !text.isEmpty else {
-            print("⚠️ TTS: 文本为空，跳过")
-            return
-        }
+    @discardableResult
+    func speak(text: String, language: String = "en-US") -> Bool {
+        guard !text.isEmpty else { return false }
+        let code = Translator.shortCode(language)
+        let voices = AVSpeechSynthesisVoice.speechVoices()
+        guard let voice = voices.first(where: { $0.language.caseInsensitiveCompare(language) == .orderedSame })
+            ?? voices.first(where: { Translator.shortCode($0.language) == code }) else { return false }
 
-        // 停止当前播放
         if synthesizer.isSpeaking {
             synthesizer.stopSpeaking(at: .immediate)
         }
-
-        // 配置音频会话为播放模式（等待录音清理完成）
         configurePlaybackSession()
-
-        // 创建语音合成请求
         let utterance = AVSpeechUtterance(string: text)
-
-        // 匹配语音
-        if let voice = AVSpeechSynthesisVoice(language: language) {
-            utterance.voice = voice
-        } else if let defaultVoice = AVSpeechSynthesisVoice(language: "en-US") {
-            utterance.voice = defaultVoice
-            print("🔊 TTS: \(language) 不可用, 回退到 en-US")
-        } else {
-            print("⚠️ TTS: 无可用的 TTS 语音")
-            return
-        }
-
+        utterance.voice = voice
         print("🔊 TTS: 使用语音 \(utterance.voice?.language ?? "unknown")")
 
         utterance.rate = 0.48          // 稍慢，更清晰
@@ -63,8 +49,8 @@ class TTSManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
             self.isSpeaking = true
         }
 
-        print("🔊 TTS: 开始播放 \"\(text.prefix(40))\(text.count > 40 ? "..." : "")\"")
         synthesizer.speak(utterance)
+        return true
     }
 
     /// 配置纯播放音频会话

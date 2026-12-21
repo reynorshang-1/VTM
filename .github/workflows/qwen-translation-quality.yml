@@ -1,0 +1,52 @@
+name: Qwen direct Sorani translation
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [experiment/qwen-translation-quality]
+    paths:
+      - '.github/workflows/qwen-translation-quality.yml'
+      - 'tests/qwen/**'
+      - 'VTM/Services/Qwen/VTMQwen.*'
+      - 'VTM/Services/Qwen/QwenTranslation.swift'
+
+permissions:
+  contents: read
+
+jobs:
+  inference:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build the app's local Qwen decoder and check the greeting guard
+        run: |
+          set -o pipefail
+          bash tests/qwen/build-linux.sh "$RUNNER_TEMP/qwen" 2>&1 | tee "$RUNNER_TEMP/qwen-build.log"
+      - name: Download and verify the same Qwen GGUF once
+        run: |
+          cd "$RUNNER_TEMP/qwen"
+          curl --fail --show-error --silent --location --connect-timeout 20 --max-time 420 \
+            --proto '=https' --proto-redir '=https' \
+            https://huggingface.co/SoftMaxRD/Qwen3.5-2B-Kurdish-Sorani/resolve/2674a8980b5061b2fa7a838312f8f5e883b7b7f3/gguf/qwen3.5-2b-sorani-q4_k_m.gguf \
+            -o model.gguf
+          echo '200ef60d0ebf9f76fb1fd94b555dcf3153784b0ce34573cc04df2ea03cce6b56  model.gguf' | sha256sum -c -
+          echo "::notice::Verified the pinned Qwen Q4 GGUF"
+      - name: Translate directly with Qwen in a network namespace
+        run: |
+          set -o pipefail
+          cd "$RUNNER_TEMP/qwen"
+          sudo unshare --net ./llama-b13171/qwen-quality "$PWD/model.gguf" 2>&1 | tee "$RUNNER_TEMP/qwen-quality.log"
+      - name: Report decoder build errors
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          log = Path(os.environ["RUNNER_TEMP"]) / "qwen-build.log"
+          if log.is_file():
+              for line in [line for line in log.read_text(errors="replace").splitlines() if "error:" in line.lower()][:8]:
+                  print("::error::" + line[:700].replace("%", "%25"))
+          PY

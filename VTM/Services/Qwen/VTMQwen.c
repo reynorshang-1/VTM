@@ -19,6 +19,9 @@ struct VTMQwen {
 static pthread_once_t llama_init_once = PTHREAD_ONCE_INIT;
 
 static void initialize_llama_backend(void) {
+#if defined(__linux__)
+    ggml_backend_load_all();
+#endif
     llama_backend_init();
 }
 
@@ -79,8 +82,10 @@ static int decode_tokens(struct llama_context *context, struct llama_batch_ext *
     return llama_process(context, LLAMA_PROCESS_TYPE_DECODE, batch);
 }
 
-int32_t vtm_qwen_generate(VTMQwen *session, const char *prompt, char *output, size_t capacity) {
-    if (session == NULL || prompt == NULL || output == NULL || capacity < 2 || capacity > INT32_MAX) {
+int32_t vtm_qwen_generate(VTMQwen *session, const char *prompt, char *output, size_t capacity,
+                          int32_t output_limit) {
+    if (session == NULL || prompt == NULL || output == NULL || capacity < 2 || capacity > INT32_MAX ||
+        output_limit < 1 || output_limit > max_output_tokens) {
         return -2;
     }
     size_t prompt_bytes = strlen(prompt);
@@ -92,7 +97,7 @@ int32_t vtm_qwen_generate(VTMQwen *session, const char *prompt, char *output, si
     llama_token input[max_prompt_tokens];
     int32_t input_count = llama_tokenize(vocab, prompt, (int32_t)prompt_bytes,
                                          input, max_prompt_tokens, false, true);
-    if (input_count <= 0 || (uint32_t)(input_count + max_output_tokens) > llama_n_ctx(session->context)) {
+    if (input_count <= 0 || (uint32_t)(input_count + output_limit) > llama_n_ctx(session->context)) {
         return -1;
     }
 
@@ -105,26 +110,35 @@ int32_t vtm_qwen_generate(VTMQwen *session, const char *prompt, char *output, si
         goto finish;
     }
 
+    const char end[] = "<|im_end|>";
+    llama_token chat_end = LLAMA_TOKEN_NULL;
+    if (llama_tokenize(vocab, end, sizeof(end) - 1, &chat_end, 1, false, true) != 1) {
+        chat_end = LLAMA_TOKEN_NULL;
+    }
+
     llama_token output_tokens[max_output_tokens];
     int32_t count = 0;
-    for (; count < max_output_tokens; ++count) {
+    for (;;) {
         llama_token token = llama_sampler_sample(sampler, context, -1);
-        if (llama_vocab_is_eog(vocab, token)) {
+        if (token == LLAMA_TOKEN_NULL) {
+            goto finish;
+        }
+        if (llama_vocab_is_eog(vocab, token) || token == chat_end) {
             break;
         }
-        output_tokens[count] = token;
-        if (decode_tokens(context, batch, &token, 1, input_count + count) != 0) {
+        if (count == output_limit) {
+            result = -3;
+            goto finish;
+        }
+        output_tokens[count++] = token;
+        if (decode_tokens(context, batch, &token, 1, input_count + count - 1) != 0) {
             goto finish;
         }
     }
 
-    if (count == max_output_tokens) {
-        result = -3;
-        goto finish;
-    }
     int32_t bytes = llama_detokenize(vocab, output_tokens, count, output, (int32_t)capacity - 1, true, false);
     if (bytes < 0) {
-        result = -3;
+        result = -4;
         goto finish;
     }
     output[bytes] = '\0';

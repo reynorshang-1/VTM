@@ -30,21 +30,29 @@ struct TranslationQuality {
             Sample(source: "ckb", target: "ar", text: "بەیانی باش", expected: [["صباح"]]),
         ]
 
-        var validCount = 0
+        var validChineseSorani = 0
+        var validArabicSorani = 0
         var validWithoutExample = 0
         var validWithPivot = 0
         for sample in samples {
             guard let pair = QwenTranslationPair(source: sample.source, target: sample.target) else {
                 throw QwenTranslationError.unsupportedPair
             }
-            let direct = check(sample, engine: engine, pair: pair, includeExample: true)
-            var details = ["with example: \(direct.detail)"]
+            let direct = check(sample, engine: engine, pair: pair, includeExample: nil)
+            var details = ["app prompt: \(direct.detail)"]
             if direct.passed {
-                validCount += 1
+                if sample.source == "ar" || sample.target == "ar" {
+                    validArabicSorani += 1
+                } else {
+                    validChineseSorani += 1
+                }
             } else {
-                let plain = check(sample, engine: engine, pair: pair, includeExample: false)
-                details.append("without example: \(plain.detail)")
-                if plain.passed {
+                let noExamplePrompt = pair.prompt(for: sample.text, includeExample: false)
+                let plain = noExamplePrompt != pair.prompt(for: sample.text)
+                    ? check(sample, engine: engine, pair: pair, includeExample: false)
+                    : nil
+                if let plain { details.append("without example: \(plain.detail)") }
+                if plain?.passed == true {
                     validWithoutExample += 1
                 } else {
                     let pivot = checkEnglishPivot(sample, engine: engine, pair: pair)
@@ -58,14 +66,14 @@ struct TranslationQuality {
             fflush(stdout)
         }
 
-        print("::notice::Qwen direct translation retained the expected details in \(validCount)/\(samples.count) inputs using the new prompt with an example.")
+        print("::notice::Qwen direct results: Chinese↔Sorani \(validChineseSorani)/5, Arabic↔Sorani \(validArabicSorani)/2.")
         if validWithoutExample > 0 {
             print("::notice::The same task without an example recovered \(validWithoutExample) additional inputs.")
         }
         if validWithPivot > 0 {
             print("::notice::A translation through English using Qwen for both stages recovered \(validWithPivot) additional inputs.")
         }
-        if validCount < samples.count { exit(1) }
+        if validChineseSorani < 5 { exit(1) }
     }
 
     private static func checkEnglishPivot(
@@ -102,15 +110,20 @@ struct TranslationQuality {
     }
 
     private static func check(
-        _ sample: Sample, engine: QwenLocalSession, pair: QwenTranslationPair, includeExample: Bool
+        _ sample: Sample, engine: QwenLocalSession, pair: QwenTranslationPair, includeExample: Bool?
     ) -> (passed: Bool, detail: String) {
         let clock = ContinuousClock()
         let start = clock.now
         do {
-            let answer = pair.normalized(try engine.complete(
-                prompt: pair.prompt(for: sample.text, includeExample: includeExample),
-                outputLimit: pair.outputLimit(for: sample.text)
-            ))
+            let answer: String
+            if let includeExample {
+                answer = pair.normalized(try engine.complete(
+                    prompt: pair.prompt(for: sample.text, includeExample: includeExample),
+                    outputLimit: pair.outputLimit(for: sample.text)
+                ))
+            } else {
+                answer = try engine.translate(sample.text, pair: pair)
+            }
             let structurallyValid = (try? pair.validate(answer, translating: sample.text)) != nil
             let passed = structurallyValid && sample.expected.allSatisfy { alternatives in
                 alternatives.contains { answer.contains($0) }

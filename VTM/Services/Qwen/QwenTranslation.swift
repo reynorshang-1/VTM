@@ -48,7 +48,7 @@ nonisolated struct QwenTranslationPair {
         self.target = target
     }
 
-    func prompt(for text: String, includeExample: Bool = true) -> String {
+    func prompt(for text: String, includeExample: Bool? = nil) -> String {
         let input = text.replacingOccurrences(of: "<|", with: "＜|")
             .replacingOccurrences(of: "<think>", with: "＜think＞")
             .replacingOccurrences(of: "</think>", with: "＜/think＞")
@@ -70,20 +70,18 @@ nonisolated struct QwenTranslationPair {
             exampleLabel = "نموونە"
             sourceLabel = "ئەم دەقە وەربگێڕە"
         }
-        var example = includeExample
+        let timeTerms = source == "zh" && target == "ckb"
+            ? Self.soraniTimeTerms.filter { input.contains($0.0) }
+            : []
+        // A worked example can supply its own day or hour in place of the input's.
+        var guidance = (includeExample ?? timeTerms.isEmpty)
             ? "\n\(exampleLabel)\n\(Self.thankYou[source, default: ""]) → \(Self.thankYou[target, default: ""])\n"
             : ""
-        if source == "zh", target == "ckb" {
-            let terms = Self.soraniTimeTerms.filter { input.contains($0.0) }
-            if !terms.isEmpty {
-                let glossary = terms.map { "\($0.0) → \($0.1)" }.joined(separator: "\n")
-                example += "\nزاراوەکانی کات\n\(glossary)\n"
-                if includeExample {
-                    example += "\nنموونە\n后天晚上八点见。 → دووسبەینێ ئێوارە کاتژمێر هەشت یەکتر دەبینین.\n"
-                }
-            }
+        if !timeTerms.isEmpty {
+            let glossary = timeTerms.map { "\($0.0) → \($0.1)" }.joined(separator: "\n")
+            guidance += "\nزاراوەکانی کات\n\(glossary)\n"
         }
-        return "<|im_start|>user\n\(instruction)\n\(example)\n\(sourceLabel)\n\(input)\n<|im_end|>\n" +
+        return "<|im_start|>user\n\(instruction)\n\(guidance)\n\(sourceLabel)\n\(input)\n<|im_end|>\n" +
             "<|im_start|>assistant\n<think>\n\n</think>\n\n"
     }
 

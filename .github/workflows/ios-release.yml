@@ -3,7 +3,7 @@ name: VTM unsigned iOS Release
 on:
   workflow_dispatch:
   push:
-    branches: [main, ci/vtm-unsigned-ipa, feature/sorani-offline, experiment/qwen-sorani, experiment/sorani-speech]
+    branches: [main, ci/vtm-unsigned-ipa, feature/sorani-offline, experiment/qwen-sorani, experiment/sorani-speech, experiment/qwen-translation-quality]
     paths:
       - '.github/workflows/ios-release.yml'
       - 'scripts/ci-frameworks.sh'
@@ -20,7 +20,7 @@ permissions:
 
 jobs:
   release:
-    runs-on: ${{ github.ref_name == 'experiment/sorani-speech' && 'macos-15' || 'macos-26' }}
+    runs-on: ${{ github.ref_name == 'experiment/qwen-translation-quality' && 'macos-26-intel' || github.ref_name == 'experiment/sorani-speech' && 'macos-15' || 'macos-26' }}
     timeout-minutes: 40
     env:
       COCOAPODS_DISABLE_STATS: 'true'
@@ -173,7 +173,7 @@ jobs:
           retention-days: 7
 
   tokenizer:
-    runs-on: ${{ github.ref_name == 'experiment/sorani-speech' && 'macos-15' || 'macos-26' }}
+    runs-on: ${{ github.ref_name == 'experiment/qwen-translation-quality' && 'macos-26-intel' || github.ref_name == 'experiment/sorani-speech' && 'macos-15' || 'macos-26' }}
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

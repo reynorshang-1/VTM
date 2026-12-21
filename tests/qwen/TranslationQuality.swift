@@ -20,6 +20,36 @@ struct TranslationQuality {
         print("::notice::Qwen model loaded in \(start.duration(to: clock.now))")
         fflush(stdout)
 
+        for text in ["بەیەکەوە لە بە", "بەیەکەوە له به", "سڵاو", "ئەمڕۆ ناچمە نەخۆشخانە."] {
+            guard let pair = QwenTranslationPair(source: "ckb", target: "zh") else {
+                throw QwenTranslationError.unsupportedPair
+            }
+            let answer = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+            let example = "示例\nسوپاس بۆ یارمەتیت. → 谢谢你的帮助。"
+            let prefix = "<|im_start|>user\n"
+            let candidates = [
+                ("original", pair.prompt(for: text)),
+                ("marked", "\(prefix)请把索拉尼库尔德语原文翻译成简体中文。只输出译文，保留原意、数字和否定。\n\(example)\n\n[原文]\n\(text)\n[/原文]\n\(answer)"),
+                ("plain", "\(prefix)把索拉尼库尔德语翻译成简体中文。只输出译文。原文不完整时，只翻译能确定的内容。\n\n\(text)\n\(answer)"),
+                ("chat-example", "<|im_start|>system\n你是索拉尼库尔德语到简体中文的翻译器。将用户的文字译成简体中文，只输出译文，保留数字和否定。原文不完整时，只翻译能确定的内容。<|im_end|>\n\(prefix)سوپاس بۆ یارمەتیت.\(answer)谢谢你的帮助。<|im_end|>\n\(prefix)\(text)\(answer)"),
+                ("sorani-instruction", "\(prefix)ئەم دەقەی کوردیی سۆرانی وەربگێڕە بۆ چینیی سادە. تەنها وەرگێڕانەکە بنووسە.\n\n\(text)\n\(answer)"),
+            ]
+            var reports: [String] = []
+            for (name, prompt) in candidates {
+                let result: String
+                do {
+                    result = pair.normalized(try engine.complete(prompt: prompt, outputLimit: pair.outputLimit(for: text)))
+                } catch {
+                    result = error.localizedDescription
+                }
+                let report = result.replacingOccurrences(of: "\n", with: " | ")
+                    .replacingOccurrences(of: "%", with: "%25")
+                reports.append("\(name) => \(report)")
+            }
+            print("::notice::Probe \(text) | \(reports.joined(separator: " | "))")
+            fflush(stdout)
+        }
+
         let samples = [
             Sample(source: "zh", target: "ckb", text: "你好，", expected: [["سڵاو", "سلاو"]]),
             Sample(source: "zh", target: "ckb", text: "你好呀，", expected: [["سڵاو", "سلاو"]]),
@@ -65,34 +95,6 @@ struct TranslationQuality {
                 .replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "%", with: "%25")
             print("::notice::\(pair.source)→\(pair.target) \(sample.text) | \(report)")
             fflush(stdout)
-        }
-
-        for text in ["سڵاو", "ئەمڕۆ ناچمە نەخۆشخانە.", "بەیەکەوە لە بە", "بەیەکەوە له به"] {
-            guard let pair = QwenTranslationPair(source: "ckb", target: "zh") else {
-                throw QwenTranslationError.unsupportedPair
-            }
-            let answer = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
-            let example = "示例\nسوپاس بۆ یارمەتیت. → 谢谢你的帮助。"
-            let prefix = "<|im_start|>user\n"
-            let candidates = [
-                ("original", pair.prompt(for: text)),
-                ("marked", "\(prefix)请把索拉尼库尔德语原文翻译成简体中文。只输出译文，保留原意、数字和否定。\n\(example)\n\n[原文]\n\(text)\n[/原文]\n\(answer)"),
-                ("plain", "\(prefix)把索拉尼库尔德语翻译成简体中文。只输出译文。原文不完整时，只翻译能确定的内容。\n\n\(text)\n\(answer)"),
-                ("chat-example", "<|im_start|>system\n你是索拉尼库尔德语到简体中文的翻译器。将用户的文字译成简体中文，只输出译文，保留数字和否定。原文不完整时，只翻译能确定的内容。<|im_end|>\n\(prefix)سوپاس بۆ یارمەتیت.\(answer)谢谢你的帮助。<|im_end|>\n\(prefix)\(text)\(answer)"),
-                ("sorani-instruction", "\(prefix)ئەم دەقەی کوردیی سۆرانی وەربگێڕە بۆ چینیی سادە. تەنها وەرگێڕانەکە بنووسە.\n\n\(text)\n\(answer)"),
-            ]
-            for (name, prompt) in candidates {
-                let result: String
-                do {
-                    result = pair.normalized(try engine.complete(prompt: prompt, outputLimit: pair.outputLimit(for: text)))
-                } catch {
-                    result = error.localizedDescription
-                }
-                let report = result.replacingOccurrences(of: "\n", with: " | ")
-                    .replacingOccurrences(of: "%", with: "%25")
-                print("::notice::Probe \(name) \(text) => \(report)")
-                fflush(stdout)
-            }
         }
 
         print("::notice::Qwen direct results: Chinese↔Sorani \(validChineseSorani)/6, Arabic↔Sorani \(validArabicSorani)/2.")

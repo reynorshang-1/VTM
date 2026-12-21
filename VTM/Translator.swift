@@ -10,8 +10,10 @@ final class Translator: ObservableObject {
     @Published private(set) var isNLLBLoading = false
     @Published private(set) var isMLKitDownloading = false
     @Published private(set) var setupError: String?
+    @Published private(set) var usesQwen = UserDefaults.standard.bool(forKey: "useQwenSorani")
 
     private let router = TranslationRouter()
+    private let qwen = QwenTranslator()
 
     static let languages: [(name: String, code: String, locale: String)] = [
         ("中文", "zh", "zh-CN"),
@@ -92,6 +94,17 @@ final class Translator: ObservableObject {
         readLanguages()
     }
 
+    func setUsesQwen(_ enabled: Bool) {
+        guard !isTranslating, !enabled || QwenModel.isInstalled else { return }
+        usesQwen = enabled
+        UserDefaults.standard.set(enabled, forKey: "useQwenSorani")
+        if !enabled { qwen.unload() }
+    }
+
+    var isUsingQwen: Bool {
+        usesQwen && QwenTranslationPair(source: sourceLanguage, target: targetLanguage) != nil
+    }
+
     func translateAsync(text: String, source: String, target: String) async throws -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
@@ -103,6 +116,14 @@ final class Translator: ObservableObject {
         isTranslating = true
         defer { isTranslating = false }
 
+        if usesQwen, let pair = QwenTranslationPair(source: source, target: target) {
+            guard QwenModel.isInstalled else { throw QwenModel.Failure.notInstalled }
+            unloadNLLB()
+            NotificationCenter.default.post(name: Notification.Name("NLLBWillLoad"), object: nil)
+            return try await qwen.translate(trimmed, pair: pair)
+        }
+
+        qwen.unload()
         let engine = router.selectEngine(for: source, targetLang: target)
         if let nllb = engine as? NLLBTranslator, !nllb.isReady {
             try await loadNLLB(nllb)
@@ -142,6 +163,7 @@ final class Translator: ObservableObject {
             && MLKitTranslator.hasInstalledModel(for: targetLanguage)
     }
     var activeEngineName: LocalizedStringKey {
+        if isUsingQwen { return "Qwen · 试译" }
         if isUsingMLKit { return isMLKitReady ? "Google ML Kit" : "ML Kit (待下载)" }
         return "NLLB-200"
     }

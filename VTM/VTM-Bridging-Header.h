@@ -6,3 +6,4 @@
 //
 
 #import "onnxruntime.h"
+#import "Services/Qwen/VTMQwen.h"

@@ -3,10 +3,11 @@ name: VTM unsigned iOS Release
 on:
   workflow_dispatch:
   push:
-    branches: [main, ci/vtm-unsigned-ipa, feature/sorani-offline]
+    branches: [main, ci/vtm-unsigned-ipa, feature/sorani-offline, experiment/qwen-sorani]
     paths:
       - '.github/workflows/ios-release.yml'
       - 'scripts/ci-frameworks.sh'
+      - 'scripts/prepare-llama-framework.sh'
       - 'VTM/**'
       - 'VTM.xcodeproj/**'
       - 'VTM.xcworkspace/**'
@@ -41,7 +42,8 @@ jobs:
       - name: Prepare arm64 device frameworks
         run: |
           bash scripts/ci-frameworks.sh
-          for name in whisper onnxruntime; do
+          bash scripts/prepare-llama-framework.sh Frameworks ios-arm64
+          for name in whisper onnxruntime llama; do
             xcrun lipo "Frameworks/$name.framework/$name" -verify_arch arm64
           done
 
@@ -78,6 +80,7 @@ jobs:
           test -x "$app/VTM"
           xcrun lipo "$app/VTM" -verify_arch arm64
           test -s "$app/Frameworks/whisper.framework/whisper"
+          test -s "$app/Frameworks/llama.framework/llama"
           test -d "$app/MLKitTranslate_resource.bundle"
           test ! -e "$app/embedded.mobileprovision"
           if codesign -d "$app"; then
@@ -129,7 +132,9 @@ jobs:
           fi
           xcrun otool -L "$app/VTM" > libraries.txt
           grep -F '@rpath/whisper.framework/whisper' libraries.txt
+          grep -F '@rpath/llama.framework/llama' libraries.txt
           xcrun lipo "$app/Frameworks/whisper.framework/whisper" -verify_arch arm64
+          xcrun lipo "$app/Frameworks/llama.framework/llama" -verify_arch arm64
           xcode=$(head -1 ../xcode-version.txt)
           sdk=$(cat ../sdk-version.txt)
           bytes=$(stat -f %z VTM-unsigned.ipa)

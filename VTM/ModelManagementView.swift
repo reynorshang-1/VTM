@@ -21,6 +21,7 @@ struct ModelManagementView: View {
     @State private var showCellularWarning = false
     @State private var showClearConfirm = false
     @State private var importingSorani = false
+    @State private var importingQwen = false
     @State private var downloadingNLLB = false
     @State private var clearError: String?
 
@@ -111,12 +112,14 @@ struct ModelManagementView: View {
                     }
                 }
 
+                QwenModelView(installing: $importingQwen)
+
                 // MARK: - WiFi 状态
                 wifiStatusBanner
 
                 // MARK: - 清除缓存
                 clearCacheSection
-                    .disabled(importingSorani || downloadingNLLB || speechRecognizer.isRecording
+                    .disabled(importingSorani || importingQwen || downloadingNLLB || speechRecognizer.isRecording
                               || speechRecognizer.isTranscribing || translator.isTranslating)
                 if let clearError {
                     Text(clearError).font(.caption).foregroundStyle(.red)
@@ -136,7 +139,7 @@ struct ModelManagementView: View {
             Button(AppStrings.shared.get("取消"), role: .cancel) { }
             Button(AppStrings.shared.get("确认清除"), role: .destructive) { clearAllModels() }
         } message: {
-            Text("将删除 Whisper、BuzzASR 和 NLLB 的本地文件。ML Kit 语言包由系统保留。")
+            Text("将删除 Whisper、BuzzASR、NLLB 和 Qwen 的本地文件。ML Kit 语言包由系统保留。")
         }
         .sheet(item: $infoModelType) { type in
             modelInfoSheet(type)
@@ -405,9 +408,11 @@ struct ModelManagementView: View {
         clearError = nil
         speechRecognizer.unload()
         translator.unloadNLLB()
+        translator.setUsesQwen(false)
         let manager = FileManager.default
         do {
             try SoraniModel.remove()
+            try QwenModel.remove()
             let files = WhisperModel.availableModels.map(\.fileURL) + NLModel.distilled600M.files.map(\.localURL)
             for file in files where manager.fileExists(atPath: file.path) {
                 try manager.removeItem(at: file)

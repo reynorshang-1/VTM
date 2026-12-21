@@ -247,7 +247,14 @@ struct TranslationView: View {
                 }
 
                 // NLLB 后备引擎
-                if translator.isNLLBReady {
+                if translator.isUsingQwen {
+                    engineChip(
+                        icon: "globe",
+                        label: "Qwen · 试译",
+                        isReady: QwenModel.isInstalled,
+                        badge: "试验"
+                    )
+                } else if translator.isNLLBReady {
                     engineChip(
                         icon: "globe.asia.australia.fill",
                         label: LocalizedStringKey(translator.isUsingMLKit ? "NLLB 后备" : "NLLB-200"),
@@ -567,7 +574,7 @@ struct TranslationView: View {
 
     private var recordButtonArea: some View {
         VStack(spacing: 8) {
-            if !translator.isUsingMLKit && !translator.isNLLBReady {
+            if !translator.isUsingQwen && !translator.isUsingMLKit && !translator.isNLLBReady {
                 // 只有当前语言对需要 NLLB 时才警告（zh↔en 走 ML Kit，不需要 NLLB）
                 HStack(spacing: 4) {
                     Image(systemName: "exclamationmark.triangle.fill")

@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		5849C6B55ED5A3A4109F0001 /* llama.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 5849C6B55ED5A3A4109F0003 /* llama.framework */; };
+		5849C6B55ED5A3A4109F0002 /* llama.framework in CopyFiles */ = {isa = PBXBuildFile; fileRef = 5849C6B55ED5A3A4109F0003 /* llama.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		9A82E8CA3CC23A516F1A0BE8 /* WhisperKit in Frameworks */ = {isa = PBXBuildFile; productRef = 9A82E8CA3CC23A516F1A0BE7 /* WhisperKit */; };
 		8A3F1C4D2E5B6A7091827364 /* whisper.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9B4E2D5C3F6A7B8091827365 /* whisper.framework */; };
 		8A3F1C4D2E5B6A7091827370 /* onnxruntime.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9B4E2D5C3F6A7B8091827371 /* onnxruntime.framework */; };
@@ -21,12 +23,14 @@
 			dstSubfolderSpec = 10;
 			files = (
 				F1E2D3C4B5A60708091827401 /* whisper.framework in CopyFiles */,
+				5849C6B55ED5A3A4109F0002 /* llama.framework in CopyFiles */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		5849C6B55ED5A3A4109F0003 /* llama.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = llama.framework; path = Frameworks/llama.framework; sourceTree = "<group>"; };
 		0B527DD32FB246E300A124F2 /* VTM.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = VTM.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		9B4E2D5C3F6A7B8091827365 /* whisper.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = whisper.framework; path = Frameworks/whisper.framework; sourceTree = "<group>"; };
 		9B4E2D5C3F6A7B8091827371 /* onnxruntime.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = onnxruntime.framework; path = Frameworks/onnxruntime.framework; sourceTree = "<group>"; };
@@ -49,6 +53,7 @@
 			files = (
 				8A3F1C4D2E5B6A7091827364 /* whisper.framework in Frameworks */,
 				8A3F1C4D2E5B6A7091827370 /* onnxruntime.framework in Frameworks */,
+				5849C6B55ED5A3A4109F0001 /* llama.framework in Frameworks */,
 				9A82E8CA3CC23A516F1A0BE8 /* WhisperKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -61,6 +66,7 @@
 			children = (
 				9B4E2D5C3F6A7B8091827365 /* whisper.framework */,
 				9B4E2D5C3F6A7B8091827371 /* onnxruntime.framework */,
+				5849C6B55ED5A3A4109F0003 /* llama.framework */,
 				C1D2E3F4A5B6C7D8091827372 /* Pods/Target Support Files/Pods-VTM/Pods-VTM.debug.xcconfig */,
 				D2E3F4A5B6C7D8E9091827373 /* Pods/Target Support Files/Pods-VTM/Pods-VTM.release.xcconfig */,
 				0B527DD52FB246E300A124F2 /* VTM */,
